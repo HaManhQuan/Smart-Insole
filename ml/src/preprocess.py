@@ -1,16 +1,14 @@
 """
 preprocess.py — Smart Insole ML Pipeline
 =========================================
-Xử lý 2 dataset từ PhysioNet:
+Xử lý dataset GaitPDB từ PhysioNet:
   - GaitPDB  : 93 PD + 73 healthy  (physionet.org/content/gaitpdb/1.0.0)
-  - GaitNDD  : 15 PD + 16 healthy + Huntington + ALS  (physionet.org/content/gaitndd/1.0.0)
 
 Output cuối cùng: numpy arrays shape (N, 100, 4) sẵn sàng đưa vào LSTM.
 
 Label scheme:
   0 = Normal gait
   1 = Parkinson's disease
-  2 = Abnormal gait (Huntington, ALS)
 
 Sensor mapping (4 vùng khớp phần cứng FSR402):
   S1 = ụ ngón cái   (1st metatarsal head)
@@ -42,7 +40,6 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 RAW_GAITPDB = Path("ml/data/raw/gaitpdb")   # thư mục chứa các file .txt của GaitPDB
-RAW_GAITNDD = Path("ml/data/raw/gaitndd")   # thư mục chứa các file .txt của GaitNDD
 PROCESSED_DIR = Path("ml/data/processed")
 
 WINDOW_SIZE = 100       # số timestep mỗi cửa sổ = 2 giây @ 50Hz
@@ -222,51 +219,6 @@ def process_gaitpdb_file(filepath: Path, label: int) -> tuple[np.ndarray, np.nda
         return np.empty((0, WINDOW_SIZE, 4)), np.empty(0)
 
 
-# ---------------------------------------------------------------------------
-# Pipeline cho GaitNDD (stride-to-stride format — khác GaitPDB)
-# ---------------------------------------------------------------------------
-
-def process_gaitndd_file(filepath: Path, label: int) -> tuple[np.ndarray, np.ndarray]:
-    """
-    GaitNDD lưu stride-interval (không phải raw force).
-    Mỗi dòng = 1 stride: [time_L, time_R, swing_L, swing_R, stance_L, stance_R, ...]
-
-    Vì không có raw pressure, ta tạo synthetic 4-channel signal từ các đặc trưng
-    stride (stride_time, swing_time, stance_time, double_support) để LSTM học
-    temporal pattern của gait disorder.
-
-    Trả về (X, y) cùng shape convention với GaitPDB.
-    """
-    try:
-        df = pd.read_csv(filepath, sep=r"\s+", header=None, engine="python")
-        df = df.dropna()
-
-        if df.shape[1] < 4 or len(df) < WINDOW_SIZE:
-            log.warning("Bỏ qua %s — %d cột, %d dòng", filepath.name, df.shape[1], len(df))
-            return np.empty((0, WINDOW_SIZE, 4)), np.empty(0)
-
-        # Lấy 4 cột đầu tiên (đại diện cho 4 kênh tương đương sensor)
-        data = df.iloc[:, :4].values.astype(np.float32)
-
-        # Filter (giả sử 50Hz — NDD không ghi rõ, dùng TARGET_HZ)
-        data = apply_filter_to_array(data, LOWPASS_CUTOFF, TARGET_HZ)
-        data = normalize_per_subject(data)
-        X = sliding_window(data, WINDOW_SIZE, STRIDE)
-
-        if X.shape[0] == 0:
-            return X, np.empty(0)
-
-        y = np.full(X.shape[0], label, dtype=np.int8)
-        return X.astype(np.float32), y
-
-    except Exception as e:
-        log.error("Lỗi khi xử lý %s: %s", filepath.name, e)
-        return np.empty((0, WINDOW_SIZE, 4)), np.empty(0)
-
-
-# ---------------------------------------------------------------------------
-# Load toàn bộ GaitPDB
-# ---------------------------------------------------------------------------
 
 def load_gaitpdb(data_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     """
@@ -302,49 +254,6 @@ def load_gaitpdb(data_dir: Path) -> tuple[np.ndarray, np.ndarray]:
 
     return np.concatenate(all_X), np.concatenate(all_y)
 
-
-# ---------------------------------------------------------------------------
-# Load toàn bộ GaitNDD
-# ---------------------------------------------------------------------------
-
-def load_gaitndd(data_dir: Path) -> tuple[np.ndarray, np.ndarray]:
-    """
-    GaitNDD: tên file dạng park*.txt, hunt*.txt, als*.txt, control*.txt
-    Huntington và ALS → label 2 (Abnormal gait)
-    Parkinson → label 1, Control → label 0
-    """
-    if not data_dir.exists():
-        log.error("Không tìm thấy thư mục GaitNDD: %s", data_dir)
-        return np.empty((0, WINDOW_SIZE, 4)), np.empty(0)
-
-    file_label_map = {
-        "park":    1,   # Parkinson
-        "hunt":    2,   # Abnormal
-        "als":     2,   # Abnormal
-        "control": 0,   # Normal
-    }
-
-    all_X, all_y = [], []
-
-    for prefix, label in file_label_map.items():
-        files = sorted(data_dir.glob(f"{prefix}*.txt"))
-        log.info("GaitNDD — %s: %d files (label=%d)", prefix, len(files), label)
-        for f in files:
-            X, y = process_gaitndd_file(f, label)
-            if X.shape[0] > 0:
-                all_X.append(X)
-                all_y.append(y)
-
-    if not all_X:
-        log.warning("GaitNDD: không load được file nào")
-        return np.empty((0, WINDOW_SIZE, 4)), np.empty(0)
-
-    return np.concatenate(all_X), np.concatenate(all_y)
-
-
-# ---------------------------------------------------------------------------
-# Xử lý data thực tế từ phần cứng (runtime inference)
-# ---------------------------------------------------------------------------
 
 def process_realtime_window(raw_adc: np.ndarray) -> np.ndarray:
     """
@@ -452,32 +361,18 @@ def main() -> None:
     X_pdb, y_pdb = load_gaitpdb(RAW_GAITPDB)
     log.info("GaitPDB: %d windows, shape %s", X_pdb.shape[0], X_pdb.shape)
 
-    # Load GaitNDD
-    log.info("--- Load GaitNDD ---")
-    X_ndd, y_ndd = load_gaitndd(RAW_GAITNDD)
-    log.info("GaitNDD: %d windows, shape %s", X_ndd.shape[0], X_ndd.shape)
-
-    # Gộp
-    arrays_X, arrays_y = [], []
-    if X_pdb.shape[0] > 0:
-        arrays_X.append(X_pdb)
-        arrays_y.append(y_pdb)
-    if X_ndd.shape[0] > 0:
-        arrays_X.append(X_ndd)
-        arrays_y.append(y_ndd)
-
-    if not arrays_X:
-        log.error("Không có data để xử lý. Kiểm tra đường dẫn RAW_GAITPDB và RAW_GAITNDD.")
+    if X_pdb.shape[0] == 0:
+        log.error("Không có data để xử lý. Kiểm tra đường dẫn RAW_GAITPDB.")
         return
 
-    X = np.concatenate(arrays_X).astype(np.float32)
-    y = np.concatenate(arrays_y).astype(np.int8)
+    X = X_pdb.astype(np.float32)
+    y = y_pdb.astype(np.int8)
 
     log.info("--- Tổng hợp ---")
     log.info("Total: %d windows | Shape X: %s | Shape y: %s", X.shape[0], X.shape, y.shape)
     unique, counts = np.unique(y, return_counts=True)
     for u, c in zip(unique, counts):
-        label_name = {0: "Normal", 1: "Parkinson", 2: "Abnormal"}[int(u)]
+        label_name = {0: "Normal", 1: "Parkinson"}[int(u)]
         log.info("  Label %d (%s): %d windows (%.1f%%)", u, label_name, c, 100*c/len(y))
 
     # Split và lưu
