@@ -19,7 +19,6 @@ import PatientForm from '../components/PatientsForm'
 const DIAGNOSIS_CONFIG = {
   Normal:    { color: '#10B981', bg: '#10B98118', label: 'Bình thường',          dot: '#10B981' },
   Parkinson: { color: '#F59E0B', bg: '#F59E0B18', label: 'Nghi ngờ Parkinson',   dot: '#F59E0B' },
-  Abnormal:  { color: '#EF4444', bg: '#EF444418', label: 'Dáng đi bất thường',   dot: '#EF4444' },
   active:    { color: '#3B82F6', bg: '#3B82F618', label: 'Đang khám',             dot: '#3B82F6' },
 }
 
@@ -280,9 +279,9 @@ function PatientDetail({ patient, sessions, loading, onStartExam, onViewReport }
           color="#F59E0B"
         />
         <StatChip
-          label="Bất thường"
-          value={sessions.filter(s => s.diagnosis === 'Abnormal').length}
-          color="#EF4444"
+          label="Bình thường"
+          value={sessions.filter(s => s.diagnosis === 'Normal').length}
+          color="#10B981"
         />
       </div>
 

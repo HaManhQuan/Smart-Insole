@@ -139,7 +139,6 @@ def end_session_and_diagnose(
             probabilities = {
                 "Normal":    r.prob_normal,
                 "Parkinson": r.prob_parkinson,
-                "Abnormal":  r.prob_abnormal,
             },
         )
         for r in pred_rows
@@ -210,7 +209,6 @@ def get_session_predictions(session_id: int, db: Session = Depends(get_db)):
             probabilities = {
                 "Normal":    r.prob_normal,
                 "Parkinson": r.prob_parkinson,
-                "Abnormal":  r.prob_abnormal,
             },
         )
         for r in rows
@@ -241,7 +239,7 @@ def get_session_diagnosis(session_id: int, db: Session = Depends(get_db)):
     return SessionDiagnosis(
         diagnosis         = r.diagnosis,
         label_index       = next(
-            (i for i, n in enumerate(["Normal", "Parkinson", "Abnormal"])
+            (i for i, n in enumerate(["Normal", "Parkinson"])
              if n == r.diagnosis), -1
         ),
         confidence_mean   = r.confidence_mean,

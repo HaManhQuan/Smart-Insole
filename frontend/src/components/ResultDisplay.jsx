@@ -13,11 +13,10 @@
 const LABEL_CONFIG = {
   Normal:    { icon: '✅', color: '#10B981', bg: '#10B98115', text: 'Bình thường' },
   Parkinson: { icon: '⚠️', color: '#F59E0B', bg: '#F59E0B15', text: 'Nghi ngờ Parkinson' },
-  Abnormal:  { icon: '🔴', color: '#EF4444', bg: '#EF444415', text: 'Dáng đi bất thường' },
   Uncertain: { icon: '❓', color: '#6B7280', bg: '#6B728015', text: 'Chưa xác định' },
 }
 
-const CLASS_NAMES = ['Normal', 'Parkinson', 'Abnormal']
+const CLASS_NAMES = ['Normal', 'Parkinson']
 
 export default function ResultDisplay({ windowResult, diagnosis, isActive }) {
 

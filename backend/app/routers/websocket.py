@@ -172,8 +172,7 @@ async def websocket_session(
                         label_index=r.label_index, confidence=r.confidence,
                         is_uncertain=r.is_uncertain,
                         probabilities={"Normal": r.prob_normal,
-                                       "Parkinson": r.prob_parkinson,
-                                       "Abnormal": r.prob_abnormal},
+                                       "Parkinson": r.prob_parkinson},
                     )
                     for r in pred_rows
                 ]

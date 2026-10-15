@@ -118,7 +118,6 @@ class PredictionORM(Base):
     is_uncertain  = Column(Boolean, nullable=False, default=False)
     prob_normal   = Column(Float, nullable=False)
     prob_parkinson = Column(Float, nullable=False)
-    prob_abnormal = Column(Float, nullable=False)
     created_at    = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     session = relationship("SessionORM", back_populates="predictions")
@@ -283,7 +282,6 @@ def save_prediction(
         is_uncertain = pred.is_uncertain,
         prob_normal    = pred.probabilities.get("Normal",    0.0),
         prob_parkinson = pred.probabilities.get("Parkinson", 0.0),
-        prob_abnormal  = pred.probabilities.get("Abnormal",  0.0),
     )
     db.add(row)
     db.commit()

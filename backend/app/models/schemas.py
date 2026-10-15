@@ -33,12 +33,11 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 class GaitLabel(IntEnum):
     NORMAL     = 0
     PARKINSON  = 1
-    ABNORMAL   = 2
     UNCERTAIN  = -1   # confidence < threshold
 
     @classmethod
     def label_name(cls, value: int) -> str:
-        mapping = {0: "Normal", 1: "Parkinson", 2: "Abnormal", -1: "Uncertain"}
+        mapping = {0: "Normal", 1: "Parkinson", -1: "Uncertain"}
         return mapping.get(value, "Unknown")
 
 from enum import Enum
@@ -184,10 +183,10 @@ class WindowPrediction(BaseModel):
     """Kết quả predict cho 1 window đơn lẻ."""
     window_id:     int
     label:         str    = Field(..., examples=["Parkinson"])
-    label_index:   int    = Field(..., ge=-1, le=2)
+    label_index:   int    = Field(..., ge=-1, le=1)
     confidence:    float  = Field(..., ge=0.0, le=1.0)
     is_uncertain:  bool
-    probabilities: dict[str, float]   # {"Normal": 0.08, "Parkinson": 0.87, "Abnormal": 0.05}
+    probabilities: dict[str, float]   # {"Normal": 0.08, "Parkinson": 0.87}
 
 
 class SessionDiagnosis(BaseModel):
@@ -196,9 +195,9 @@ class SessionDiagnosis(BaseModel):
     Trả về khi PATCH /sessions/{id}/end hoặc GET /sessions/{id}/diagnosis.
     """
     diagnosis:         str    = Field(..., examples=["Parkinson"])
-    label_index:       int    = Field(..., ge=-1, le=2)
+    label_index:       int    = Field(..., ge=-1, le=1)
     confidence_mean:   float  = Field(..., ge=0.0, le=1.0)
-    vote_distribution: dict[str, int]   # {"Normal": 12, "Parkinson": 45, "Abnormal": 3}
+    vote_distribution: dict[str, int]   # {"Normal": 12, "Parkinson": 45}
     total_windows:     int
     confident_windows: int
     confident_ratio:   float  = Field(..., ge=0.0, le=1.0)
@@ -345,7 +344,7 @@ if __name__ == "__main__":
         diagnosis="Parkinson",
         label_index=1,
         confidence_mean=0.847,
-        vote_distribution={"Normal": 12, "Parkinson": 45, "Abnormal": 3},
+        vote_distribution={"Normal": 15, "Parkinson": 45},
         total_windows=70,
         confident_windows=60,
         confident_ratio=0.857,

@@ -24,7 +24,6 @@ import api from '../services/apiService'
 const DIAG = {
   Normal:    { color: '#10B981', bg: '#10B98118', border: '#10B98140', icon: '✓', label: 'Bình thường',        desc: 'Dáng đi trong giới hạn bình thường.' },
   Parkinson: { color: '#F59E0B', bg: '#F59E0B18', border: '#F59E0B40', icon: '⚠', label: 'Nghi ngờ Parkinson', desc: 'Phát hiện các đặc điểm dáng đi liên quan đến Parkinson. Cần đánh giá lâm sàng thêm.' },
-  Abnormal:  { color: '#EF4444', bg: '#EF444418', border: '#EF444440', icon: '!', label: 'Dáng đi bất thường',  desc: 'Phát hiện bất thường trong dáng đi. Không đủ đặc trưng để phân loại Parkinson.' },
   Uncertain: { color: '#6B7280', bg: '#6B728018', border: '#6B728040', icon: '?', label: 'Chưa xác định',       desc: 'Dữ liệu không đủ để đưa ra kết luận.' },
 }
 
