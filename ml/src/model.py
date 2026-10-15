@@ -2,7 +2,7 @@
 model.py — LSTM Architecture
 ==============================
 Input  : (batch, 100, 4)  — 2 giây @ 50Hz, 4 sensor
-Output : (batch, 3)       — softmax: [Normal, Parkinson, Abnormal]
+Output : (batch, 2)       — softmax: [Normal, Parkinson]
 """
 
 import numpy as np
@@ -23,8 +23,8 @@ from typing import Optional
 
 WINDOW_SIZE  = 100   # timesteps
 N_SENSORS    = 4     # S1 S2 S3 S4
-N_CLASSES    = 3     # Normal / Parkinson / Abnormal
-CLASS_NAMES  = ["Normal", "Parkinson", "Abnormal"]
+N_CLASSES    = 2     # Normal / Parkinson
+CLASS_NAMES  = ["Normal", "Parkinson"]
 
 
 # ---------------------------------------------------------------------------
@@ -189,8 +189,6 @@ def compute_class_weights(y: np.ndarray, n_classes: int = N_CLASSES) -> dict:
     Tính class weight tỉ lệ nghịch với tần suất xuất hiện.
     Truyền vào train.py dưới dạng class_weight argument của model.fit().
 
-    Ví dụ: Normal 1000 windows, Parkinson 600, Abnormal 200
-    → Abnormal sẽ có weight cao hơn → model không ignore class nhỏ.
     """
     from sklearn.utils.class_weight import compute_class_weight
 

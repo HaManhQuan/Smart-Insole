@@ -61,10 +61,10 @@ class PredictionResult:
         is_uncertain: bool,
         window_id: Optional[int] = None,
     ):
-        self.label        = label           # "Normal" / "Parkinson" / "Abnormal" / "Uncertain"
+        self.label        = label           # "Normal" / "Parkinson" / "Uncertain"
         self.label_index  = label_index     # 0 / 1 / 2 / -1
         self.confidence   = confidence      # 0.0 – 1.0
-        self.probabilities = probabilities  # {"Normal": 0.8, "Parkinson": 0.15, "Abnormal": 0.05}
+        self.probabilities = probabilities  # {"Normal": 0.8, "Parkinson": 0.15}
         self.is_uncertain = is_uncertain    # True nếu confidence < threshold
         self.window_id    = window_id       # số thứ tự window trong session (tuỳ chọn)
 
@@ -284,7 +284,7 @@ class InferenceEngine:
                 "diagnosis":         "Parkinson",
                 "confidence_mean":   0.847,
                 "label_index":       1,
-                "vote_distribution": {"Normal": 12, "Parkinson": 45, "Abnormal": 3},
+                "vote_distribution": {"Normal": 12, "Parkinson": 45},
                 "total_windows":     70,
                 "confident_windows": 60,
                 "confident_ratio":   0.857,
@@ -365,7 +365,7 @@ if __name__ == "__main__":
         label="Parkinson",
         label_index=1,
         confidence=0.87,
-        probabilities={"Normal": 0.08, "Parkinson": 0.87, "Abnormal": 0.05},
+        probabilities={"Normal": 0.13, "Parkinson": 0.87},
         is_uncertain=False,
         window_id=42,
     )
@@ -379,7 +379,7 @@ if __name__ == "__main__":
     mock_results = (
         [PredictionResult("Parkinson", 1, 0.85, {}, False)] * 45 +
         [PredictionResult("Normal",    0, 0.80, {}, False)] * 12 +
-        [PredictionResult("Abnormal",  2, 0.75, {}, False)] *  3 +
+        [PredictionResult("Normal",    0, 0.75, {}, False)] *  3 +
         [PredictionResult("Uncertain", -1, 0.55, {}, True)] * 10
     )
 
