@@ -145,7 +145,7 @@ Smart Insole/
 └── ml/
     ├── requirements.txt
     ├── data/
-    │   ├── raw/              # Dataset gốc GaitPDB/GaitNDD (gitignored)
+    │   ├── raw/              # Dataset gốc GaitPDB (gitignored)
     │   └── processed/        # .npy đã preprocess (gitignored)
     ├── models/               # .h5, .pkl, báo cáo train (gitignored)
     ├── notebooks/            # 01_explore, 02_preprocess, 03_train
