@@ -1,0 +1,58 @@
+# Build app iOS (Capacitor) trên máy macOS của GitHub → file .ipa CHƯA KÝ
+# Cài lên iPhone từ Windows bằng Sideloadly (ký bằng Apple ID thường, hết hạn sau 7 ngày).
+# Chạy tay: tab Actions → "iOS build" → Run workflow; tải file ở mục Artifacts của lượt chạy.
+name: iOS build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/ios.yml"
+
+jobs:
+  build-ios:
+    runs-on: macos-26          # Capacitor 8 cần Xcode 26+
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Chọn Xcode 26
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Cài thư viện + build giao diện
+        run: |
+          npm ci
+          npm run build
+          npx cap sync ios
+
+      - name: Build App.app (không ký)
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+
+      - name: Đóng gói .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qry SmartInsole-unsigned.ipa Payload
+          ls -lh SmartInsole-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmartInsole-ios-unsigned
+          path: frontend/SmartInsole-unsigned.ipa
+          retention-days: 14

@@ -10,17 +10,63 @@
  */
 
 import axios from 'axios'
+import { Preferences } from '@capacitor/preferences'
+
+// ---------------------------------------------------------------------------
+// Địa chỉ server
+// ---------------------------------------------------------------------------
+// Web: cố định lúc build (VITE_API_URL).
+// App điện thoại: người dùng nhập địa chỉ server (vd http://192.168.1.10:8100) trong màn hình
+// Cài đặt, lưu trên máy → đổi từ laptop sang cloud không cần build lại app.
+
+const API_PREFIX      = '/api/v1'
+const SERVER_URL_KEY  = 'serverUrl'
+const DEFAULT_API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8100/api/v1'
+
+let apiUrl = DEFAULT_API_URL
+
+/** Chuẩn hoá địa chỉ người dùng nhập: thêm http://, bỏ "/" cuối, thêm /api/v1. */
+export function normalizeServerUrl(input) {
+  let u = (input || '').trim().replace(/\/+$/, '')
+  if (!u) return null
+  if (!/^https?:\/\//i.test(u)) u = `http://${u}`
+  if (!u.endsWith(API_PREFIX)) u += API_PREFIX
+  return u
+}
+
+/** Gọi 1 lần khi app khởi động: đọc địa chỉ server đã lưu. */
+export async function loadServerUrl() {
+  const { value } = await Preferences.get({ key: SERVER_URL_KEY })
+  if (value) apiUrl = value
+  return value
+}
+
+/** Lưu địa chỉ server mới (đã chuẩn hoá). */
+export async function saveServerUrl(input) {
+  const u = normalizeServerUrl(input)
+  if (!u) throw new Error('Địa chỉ server không hợp lệ')
+  await Preferences.set({ key: SERVER_URL_KEY, value: u })
+  apiUrl = u
+  return u
+}
+
+export const getApiUrl     = () => apiUrl
+const getBackendRoot       = () => apiUrl.replace(/\/api\/v1$/, '')
+const getWsUrl             = () => apiUrl.replace(/^http/, 'ws')   // http→ws, https→wss
+
+/** Thử kết nối server (dùng ở màn hình Cài đặt). url bỏ trống = server hiện tại. */
+// timeout rộng: chạy không Docker thì /health chờ InfluxDB (không có) hết hạn mới trả lời (~3 s)
+export async function pingServer(input = null, timeout = 15000) {
+  const root = (input ? normalizeServerUrl(input) : apiUrl).replace(/\/api\/v1$/, '')
+  const res = await axios.get(`${root}/health`, { timeout })
+  return res.data
+}
 
 // ---------------------------------------------------------------------------
 // Axios instance
 // ---------------------------------------------------------------------------
 
-const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1'
-const WS_URL   = (import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1')
-  .replace(/^http/, 'ws')   // http→ws, https→wss
-
 const http = axios.create({
-  baseURL: BASE_URL,
   timeout: 10_000,
   headers: { 'Content-Type': 'application/json' },
 })
@@ -31,6 +77,7 @@ const http = axios.create({
 
 // Request: log trong dev
 http.interceptors.request.use((config) => {
+  if (!config.baseURL) config.baseURL = apiUrl
   if (import.meta.env.DEV) {
     console.log(`[API] ${config.method?.toUpperCase()} ${config.url}`)
   }
@@ -150,11 +197,8 @@ const predictions = {
 // Health
 // ---------------------------------------------------------------------------
 
-const BACKEND_ROOT = (import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1')
-  .replace(/\/api\/v1$/, '')
-
 const health = {
-  check: () => http.get('/health', { baseURL: BACKEND_ROOT }),
+  check: () => http.get('/health', { baseURL: getBackendRoot() }),
 }
 
 // ---------------------------------------------------------------------------
@@ -188,7 +232,7 @@ class WSConnection {
     this._socket    = null
     this._isOpen    = false
 
-    const url = `${WS_URL}/ws/session/${sessionId}`
+    const url = `${getWsUrl()}/ws/session/${sessionId}`
     this._socket = new WebSocket(url)
 
     this._socket.onopen = () => {

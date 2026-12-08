@@ -1,0 +1,18 @@
+{
+  "appId": "vn.smartinsole.app",
+  "appName": "Smart Insole",
+  "webDir": "dist",
+  "plugins": {
+    "BluetoothLe": {
+      "displayStrings": {
+        "scanning": "Đang tìm lót giày...",
+        "cancel": "Huỷ",
+        "availableDevices": "Lót giày tìm thấy",
+        "noDeviceFound": "Không tìm thấy lót giày"
+      }
+    }
+  },
+  "server": {
+    "androidScheme": "http"
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Smart Insole</string>
+    <string name="title_activity_main">Smart Insole</string>
+    <string name="package_name">vn.smartinsole.app</string>
+    <string name="custom_url_scheme">vn.smartinsole.app</string>
+</resources>
