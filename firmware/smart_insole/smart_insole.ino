@@ -4,18 +4,22 @@
  * Firmware cho Seeed Studio XIAO ESP32C3
  * Đọc 4x FSR402 → truyền BLE 50Hz → PC bác sĩ
  *
- * Phần cứng:
- *   S1 (ụ ngón cái)  → D2 / GPIO4  (ESP32 ADC 12-bit, 0–4095)
- *   S2 (ngón cái)    → ADS1115 ch0 (16-bit, 0–26400 với GAIN_ONE)
- *   S3 (ụ ngón út)   → D0 / GPIO2  (ESP32 ADC 12-bit, 0–4095)
- *   S4 (gót chân)    → D1 / GPIO3  (ESP32 ADC 12-bit, 0–4095)
+ * Phần cứng (mỗi FSR: 3.3V — FSR — điểm đo ADC — 10kΩ — GND):
+ *   S1 (ụ ngón cái)  → D2 / GPIO4  (ADC nội ESP32)
+ *   S2 (ngón cái)    → ADS1115 A0  (D3 không dùng được: xung đột chân strapping khi boot)
+ *   S3 (ụ ngón út)   → D0 / GPIO2  (ADC nội ESP32)
+ *   S4 (gót chân)    → D1 / GPIO3  (ADC nội ESP32)
  *   ADS1115: SDA→D4(GPIO6), SCL→D5(GPIO7), VDD→3.3V, ADDR→GND (0x48)
  *
- * BLE Packet (8 bytes, big-endian uint16):
- *   [0,1] S1 — ESP32 ADC GPIO4  (0–4095)
- *   [2,3] S2 — ADS1115 ch0      (0–26400)
- *   [4,5] S3 — ESP32 ADC GPIO2  (0–4095)
- *   [6,7] S4 — ESP32 ADC GPIO3  (0–4095)
+ * Đơn vị: cả 4 kênh đều là ĐIỆN ÁP mV (0–3300). Áp lực tăng → điện áp tăng.
+ *   - ADC nội: analogReadMilliVolts() (đã hiệu chuẩn eFuse của chip).
+ *   - ADS1115 GAIN_ONE: 1 LSB = 0.125 mV.
+ *   Không đảo giá trị, không bật INPUT_PULLUP (điện trở kéo lên ~45 kΩ bên trong
+ *   sẽ mắc song song với FSR và làm sai cầu phân áp).
+ *   Backend đổi điện áp → đại lượng tỉ lệ lực: G = V / (3300 − V).
+ *
+ * BLE Packet (8 bytes, big-endian uint16, mV):
+ *   [0,1] S1   [2,3] S2   [4,5] S3   [6,7] S4
  *
  * Thư viện cần cài:
  *   - NimBLE-Arduino  (by h2zero)      ← thay ArduinoBLE
@@ -44,6 +48,7 @@
 
 #define SAMPLE_INTERVAL_MS   20    // 50Hz = mỗi 20ms 1 sample
 #define OVERSAMPLE_COUNT      4    // oversampling để giảm noise ADC
+#define MAX_MV             3300    // điện áp nguồn cầu phân áp
 
 // ---------------------------------------------------------------------------
 // BLE UUIDs — phải khớp với bleServices.js
@@ -72,6 +77,7 @@ unsigned long lastSampleTime = 0;
 class ServerCallbacks : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo) override {
     bleConnected = true;
+    lastSampleTime = millis();      // bắt đầu nhịp 50 Hz từ lúc kết nối
     digitalWrite(LED_PIN, HIGH);
     Serial.println("[BLE] Client kết nối");
   }
@@ -84,16 +90,16 @@ class ServerCallbacks : public NimBLEServerCallbacks {
 };
 
 // ---------------------------------------------------------------------------
-// Helper: đọc ESP32 ADC với oversampling
+// Helper: đọc điện áp (mV) từ ADC nội ESP32, có oversampling
 // ---------------------------------------------------------------------------
 
-uint16_t readADCOversampled(uint8_t pin) {
+uint16_t readMilliVoltsOversampled(uint8_t pin) {
   uint32_t sum = 0;
   for (uint8_t i = 0; i < OVERSAMPLE_COUNT; i++) {
-    sum += analogRead(pin);
+    sum += analogReadMilliVolts(pin);
   }
-  uint16_t raw = (uint16_t)(sum / OVERSAMPLE_COUNT);
-  return 4095 - raw;
+  uint32_t mv = sum / OVERSAMPLE_COUNT;
+  return (uint16_t)(mv > MAX_MV ? MAX_MV : mv);
 }
 
 // ---------------------------------------------------------------------------
@@ -104,11 +110,12 @@ uint16_t _lastS2 = 0;
 
 uint16_t readADS1115() {
   if (!adsReady) return 0;
-  if (!ads.conversionComplete()) return _lastS2;
+  // Chế độ continuous: thanh ghi kết quả luôn chứa lần chuyển đổi mới nhất (860 SPS ≫ 50 Hz),
+  // không cần (và không nên) chờ bit OS — bit này không có ý nghĩa ở chế độ continuous.
   int16_t raw = ads.getLastConversionResults();
   if (raw < 0) raw = 0;
-  uint16_t val = (uint16_t)raw;
-  _lastS2 = (val > 26400) ? 0 : (26400 - val);
+  uint32_t mv = ((uint32_t)raw * 125UL) / 1000UL;   // GAIN_ONE: 0.125 mV/LSB
+  _lastS2 = (uint16_t)(mv > MAX_MV ? MAX_MV : mv);
   return _lastS2;
 }
 
@@ -134,6 +141,7 @@ void printSerial(uint16_t s1, uint16_t s2,
                  uint16_t s3, uint16_t s4,
                  unsigned long ts) {
   static unsigned long lastPrint = 0;
+  if (!Serial) return;              // chạy pin, không cắm USB → bỏ qua, tránh chờ cổng USB-CDC
   if (ts - lastPrint < 200) return;
   lastPrint = ts;
   Serial.print("S1="); Serial.print(s1);
@@ -158,9 +166,7 @@ void setup() {
 
   // ADC ESP32
   analogReadResolution(12);
-  pinMode(PIN_S1, INPUT_PULLUP);
-  pinMode(PIN_S3, INPUT_PULLUP);
-  pinMode(PIN_S4, INPUT_PULLUP);
+  // KHÔNG dùng INPUT_PULLUP: cầu phân áp đã có 10 kΩ xuống GND
   analogSetPinAttenuation(PIN_S1, ADC_11db);
   analogSetPinAttenuation(PIN_S3, ADC_11db);
   analogSetPinAttenuation(PIN_S4, ADC_11db);
@@ -182,7 +188,10 @@ void setup() {
   // NimBLE
   NimBLEDevice::init(BLE_DEVICE_NAME);
   // NimBLEDevice::setDeviceName(BLE_DEVICE_NAME);
-  NimBLEDevice::setPower(ESP_PWR_LVL_P9);   // công suất tối đa
+  // NimBLE-Arduino 2.x: setPower() nhận số dBm (KHÔNG phải hằng ESP_PWR_LVL_*).
+  // Code cũ truyền ESP_PWR_LVL_P9 (= 11) nên thực tế chạy +12 dBm.
+  // 20 = mức tối đa của ESP32-C3 (~+20 dBm). Nếu pin tụt nhanh có thể hạ xuống 15 hoặc 12.
+  NimBLEDevice::setPower(20);
 
   pServer = NimBLEDevice::createServer();
   pServer->setCallbacks(new ServerCallbacks());
@@ -213,6 +222,9 @@ void setup() {
 
 void loop() {
   if (!bleConnected) {
+    // Nhịp tim LED khi đang quảng bá: chớp 50 ms mỗi giây → nhìn là biết bo còn chạy
+    // (kể cả khi chạy pin, không có Serial). Đã kết nối thì LED sáng liên tục.
+    digitalWrite(LED_PIN, (millis() % 1000) < 50 ? HIGH : LOW);
     delay(10);
     return;
   }
@@ -224,10 +236,10 @@ void loop() {
   if (now - lastSampleTime > SAMPLE_INTERVAL_MS * 3) lastSampleTime = now;
 
   // Đọc 4 sensor
-  uint16_t raw_s1 = readADCOversampled(PIN_S1);
+  uint16_t raw_s1 = readMilliVoltsOversampled(PIN_S1);
   uint16_t raw_s2 = readADS1115();
-  uint16_t raw_s3 = readADCOversampled(PIN_S3);
-  uint16_t raw_s4 = readADCOversampled(PIN_S4);
+  uint16_t raw_s3 = readMilliVoltsOversampled(PIN_S3);
+  uint16_t raw_s4 = readMilliVoltsOversampled(PIN_S4);
 
   // Đóng gói + gửi BLE notify
   uint8_t packet[8];
