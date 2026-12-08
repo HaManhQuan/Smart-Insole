@@ -1,6 +1,6 @@
 # 🦶 Smart Insole — Hệ thống phát hiện Parkinson qua lót giày thông minh
 
-Hệ thống thu thập dữ liệu áp lực bàn chân (4× FSR402) qua BLE từ ESP32C3, phân tích real-time bằng mô hình LSTM, và hiển thị kết quả chẩn đoán trên giao diện web tại phòng khám.
+Hệ thống thu thập dữ liệu áp lực bàn chân (4× FSR402) qua BLE từ ESP32C3, phân tích bằng mô hình ghép (CNN 1D + mô hình đặc trưng nhịp bước) ở mức phiên khám, và hiển thị kết quả sàng lọc trên giao diện web tại phòng khám.
 
 ---
 
@@ -20,8 +20,8 @@ Hệ thống thu thập dữ liệu áp lực bàn chân (4× FSR402) qua BLE t�
                       [PostgreSQL]             [InfluxDB]
                     patients, sessions        sensor time-series
                            │
-                      [LSTM Model]
-                    inference 50Hz
+                 [Mô hình v2: CNN + đặc trưng nhịp bước]
+                    quyết định mức phiên
 ```
 
 | Thành phần | Công nghệ |
@@ -29,7 +29,7 @@ Hệ thống thu thập dữ liệu áp lực bàn chân (4× FSR402) qua BLE t�
 | Firmware | Arduino (Seeed XIAO ESP32C3), NimBLE, ADS1115 |
 | Backend | FastAPI, SQLAlchemy, InfluxDB client, TensorFlow |
 | Frontend | React 18, Vite, Chart.js, Web Bluetooth API |
-| ML | TensorFlow/Keras LSTM, scikit-learn, scipy |
+| ML | TensorFlow/Keras (CNN 1D), scikit-learn, Optuna, scipy |
 | Infra | Docker Compose, Nginx, PostgreSQL 16, InfluxDB 2.7 |
 
 ---
@@ -56,26 +56,25 @@ cp .env.example .env
 # Mở .env và chỉnh các giá trị nếu cần (token, password, model path...)
 ```
 
-### 2. Train model ML (lần đầu)
+### 2. Huấn luyện mô hình (pipeline v2)
 
-> Bỏ qua bước này nếu đã có file `.h5` trong `ml/models/`.
+> Bỏ qua nếu đã có `ml/models/v2/` (gait_nn.keras, gait_features.joblib, config.json).
 
 ```bash
-# Tạo venv và cài dependencies
-cd ml
-python -m venv .venv
-source .venv/bin/activate        # Linux/macOS
-# .venv\Scripts\activate         # Windows
+pip install -r ml/requirements.txt
+# Tải GaitPDB (PhysioNet) và giải nén các file *.txt vào ml/data/raw/gaitpdb/
+#   https://physionet.org/content/gaitpdb/1.0.0/
 
-pip install -r requirements.txt
-
-# Chạy theo thứ tự:
-python src/preprocess.py         # tạo X_train.npy, y_train.npy, ...
-python src/train.py              # tạo ml/models/lstm_*.h5
-python src/evaluate.py           # xem confusion matrix, ROC curves
+# Chạy từ thư mục gốc project:
+python ml/src/tune.py features --trials 300          # dò mô hình đặc trưng (~15 phút)
+python ml/src/tune.py nn --trials 50 --skip-bilstm   # dò mạng nơ-ron (vài giờ trên CPU)
+python ml/src/tune.py final --nn-seeds 3            # ghép (CNN × 3 seed + đặc trưng), chọn ngưỡng, đánh giá TEST, lưu ml/models/v2/
 ```
 
-Sau khi train xong, cập nhật `MODEL_PATH` trong `.env` trỏ vào file `.h5` vừa tạo.
+Quy trình đánh giá: chia **theo người** — 20% số người giữ riêng làm TEST (không dùng khi dò),
+80% còn lại dò tham số bằng 5-fold theo người. Kết quả: `ml/experiments/tuning/final_report.json`.
+
+`MODEL_PATH` trong `.env` trỏ tới thư mục `ml/models/v2`.
 
 ### 3. Build frontend
 
@@ -95,9 +94,9 @@ docker-compose up --build
 | Service | URL |
 |---|---|
 | Giao diện bác sĩ | http://localhost |
-| FastAPI Swagger | http://localhost:8000/docs |
+| FastAPI Swagger | http://localhost:8100/docs |
 | InfluxDB UI | http://localhost:8086 |
-| Health check | http://localhost:8000/health |
+| Health check | http://localhost:8100/health |
 
 Dừng và xóa data:
 ```bash
@@ -147,14 +146,15 @@ Smart Insole/
     ├── data/
     │   ├── raw/              # Dataset gốc GaitPDB (gitignored)
     │   └── processed/        # .npy đã preprocess (gitignored)
-    ├── models/               # .h5, .pkl, báo cáo train (gitignored)
-    ├── notebooks/            # 01_explore, 02_preprocess, 03_train
+    ├── models/v2/            # mô hình đang dùng (NN + đặc trưng + config.json)
+    ├── experiments/          # sensor_ablation.py, tuning/ (Optuna, final_report.json)
+    ├── notebooks/            # notebook khám phá dữ liệu (v1)
     └── src/
-        ├── preprocess.py
-        ├── model.py
-        ├── train.py
-        ├── evaluate.py
-        └── inference.py
+        ├── gait_data.py      # đọc GaitPDB, ánh xạ 4 cảm biến, tiền xử lý, đặc trưng nhịp bước, chia theo người
+        ├── gait_models.py    # CNN 1D (+ tăng cường dữ liệu), mô hình đặc trưng
+        ├── tune.py           # dò siêu tham số + đánh giá cuối
+        ├── inference.py      # suy luận mức phiên (backend dùng)
+        └── preprocess.py, model.py, train.py, evaluate.py   # pipeline v1 cũ (chỉ để tham khảo)
 ```
 
 ---
@@ -165,9 +165,9 @@ Smart Insole/
 2. **Tạo bệnh nhân** mới hoặc tìm bệnh nhân cũ
 3. **Bắt đầu phiên khám** → hệ thống tạo session ID
 4. **Kết nối BLE** → chọn thiết bị `SmartInsole` qua Web Bluetooth
-5. Bệnh nhân đi bộ → dữ liệu FSR stream 50Hz qua WebSocket
-6. Kết quả chẩn đoán từng window hiển thị real-time
-7. **Kết thúc phiên** → xem báo cáo tổng hợp
+5. Bệnh nhân đi bộ bình thường ≥ 1–2 phút → dữ liệu FSR (mV) stream 50 Hz qua WebSocket
+6. Mỗi 5 giây hiển thị ước lượng tạm thời (tính trên toàn bộ tín hiệu đã nhận)
+7. **Dừng đo** → chẩn đoán trên cả phiên → xem báo cáo
 
 ---
 
@@ -175,12 +175,14 @@ Smart Insole/
 
 | Cảm biến | Vị trí | Chân | ADC |
 |---|---|---|---|
-| S1 | Ụ ngón cái | GPIO4 (D2) | ESP32 12-bit |
-| S2 | Ngón cái | ADS1115 ch0 | 16-bit |
-| S3 | Ụ ngón út | GPIO2 (D0) | ESP32 12-bit |
-| S4 | Gót chân | GPIO3 (D1) | ESP32 12-bit |
+| S1 | Ụ ngón cái | GPIO4 (D2) | ESP32 (analogReadMilliVolts) |
+| S2 | Ngón cái | ADS1115 A0 | 16-bit (0.125 mV/LSB) |
+| S3 | Ụ ngón út | GPIO2 (D0) | ESP32 (analogReadMilliVolts) |
+| S4 | Gót chân | GPIO3 (D1) | ESP32 (analogReadMilliVolts) |
 
-ADS1115: SDA→D4 (GPIO6), SCL→D5 (GPIO7), VDD→3.3V, ADDR→GND (0x48)
+Mỗi FSR: 3.3V — FSR — điểm đo — 10 kΩ — GND (không bật INPUT_PULLUP).
+ADS1115: SDA→D4 (GPIO6), SCL→D5 (GPIO7), VDD→3.3V, ADDR→GND (0x48).
+Gói BLE 8 byte: 4 × uint16 big-endian, đơn vị mV (0–3300), áp lực tăng → điện áp tăng.
 
 ### Thư viện Arduino cần cài
 - **NimBLE-Arduino** (by h2zero)
@@ -195,11 +197,11 @@ GET  /health                          # Trạng thái hệ thống
 POST /api/v1/patients                 # Tạo bệnh nhân
 POST /api/v1/sessions                 # Bắt đầu phiên khám
 WS   /api/v1/ws/session/{id}         # Stream sensor data
-PATCH /api/v1/sessions/{id}/end      # Kết thúc phiên
+PATCH /api/v1/sessions/{id}/end      # Kết thúc phiên (idempotent; WS session_end cũng kết thúc)
 GET  /api/v1/sessions/{id}/diagnosis # Xem báo cáo
 ```
 
-Xem đầy đủ tại: http://localhost:8000/docs
+Xem đầy đủ tại: http://localhost:8100/docs
 
 ---
 
@@ -210,9 +212,8 @@ Xem đầy đủ tại: http://localhost:8000/docs
 | `POSTGRES_URL` | Connection string PostgreSQL |
 | `INFLUXDB_URL` | URL InfluxDB service |
 | `INFLUXDB_TOKEN` | API token InfluxDB |
-| `MODEL_PATH` | Đường dẫn file `.h5` đã train |
-| `CONFIDENCE_THRESHOLD` | Ngưỡng confidence tối thiểu (mặc định: 0.70) |
-| `WS_BUFFER_SIZE` | Số sample mỗi window (mặc định: 100 = 2s ở 50Hz) |
+| `MODEL_PATH` | Thư mục mô hình v2 (mặc định `ml/models/v2`) |
+| `LIVE_UPDATE_SEC` | Chu kỳ gửi ước lượng tạm thời (mặc định 5 s) |
 
 Xem toàn bộ trong `.env.example`.
 
@@ -221,17 +222,16 @@ Xem toàn bộ trong `.env.example`.
 ## Dev local (không Docker)
 
 ```bash
-# Backend
-cd Smart\ Insole/
+# Backend (chạy từ thư mục gốc để MODEL_PATH tương đối đúng)
 python -m venv backend/.venv
 source backend/.venv/bin/activate
 pip install -r backend/requirements.txt
-uvicorn app.main:app --reload --port 8000
+PYTHONPATH=backend uvicorn app.main:app --reload --port 8100
 
 # Frontend (terminal khác)
 cd frontend
 npm install
-npm run dev                      # http://localhost:5173
+npm run dev                      # http://localhost:5180
 ```
 
 Lưu ý: cần PostgreSQL và InfluxDB đang chạy (có thể dùng Docker chỉ cho 2 service đó):

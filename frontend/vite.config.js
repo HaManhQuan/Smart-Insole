@@ -4,10 +4,11 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   server: {
-    port: 5173,
+    port: 5180,          // tránh 5173 (cổng mặc định của Vite, project khác trên máy cũng dùng)
+    strictPort: true,    // cổng bận → báo lỗi, không tự nhảy sang cổng khác (CORS sẽ chặn cổng lạ)
     proxy: {
-      '/api': 'http://localhost:8000',
-      '/ws':  { target: 'ws://localhost:8000', ws: true }
+      // ws: true để proxy cả WebSocket /api/v1/ws/session/{id}
+      '/api': { target: 'http://localhost:8100', ws: true },
     }
   }
 })

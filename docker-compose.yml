@@ -6,7 +6,7 @@ version: "3.9"
 #   docker-compose up --build
 #
 # Services:
-#   backend   → FastAPI     http://localhost:8000
+#   backend   → FastAPI     http://localhost:8100
 #   postgres  → PostgreSQL  port 5432
 #   influxdb  → InfluxDB    http://localhost:8086
 #   nginx     → Reverse proxy + serve frontend  http://localhost:80
@@ -80,7 +80,7 @@ services:
       # Mount code khi dev để reload không cần rebuild image
       - ./backend:/app/backend
     ports:
-      - "8000:8000"
+      - "8100:8000"           # host 8100 (tránh trùng cổng 8000 với project khác)
     depends_on:
       postgres:
         condition: service_healthy

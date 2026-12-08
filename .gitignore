@@ -92,3 +92,12 @@ firmware/**/*.bin
 firmware/**/build/
 ml/models/*.h5
 tempCodeRunnerFile.py
+# Chạy nhanh không Docker (run_local.ps1)
+data/
+
+# Báo cáo đồ án (thông tin cá nhân, chỉ giữ trên máy) + file khoá của Word
+docs/
+~$*
+
+# Cache đặc trưng khi dò tham số (tính lại được)
+ml/experiments/cache/
