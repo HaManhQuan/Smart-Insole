@@ -49,7 +49,8 @@ ipykernel==6.29.5
 # Tiện ích
 # ------------------------------------------------------------
 tqdm==4.66.5                # progress bar khi load nhiều file
-joblib==1.4.2               # đi kèm sklearn, serialize model phụ
+joblib==1.4.2               # lưu mô hình đặc trưng (gait_features.joblib)
+optuna==3.6.1               # dò siêu tham số (ml/src/tune.py)
 
 # ============================================================
 # KHÔNG cần cài trong môi trường ml/ này:

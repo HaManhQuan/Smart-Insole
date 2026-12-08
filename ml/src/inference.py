@@ -1,405 +1,195 @@
 """
-inference.py — Production Inference
-=====================================
-File này được import bởi backend/app/services/ml_service.py.
-KHÔNG import train.py hay evaluate.py — chỉ load model và predict.
+inference.py — Suy luận thời gian thực (pipeline v2)
+=====================================================
+Được backend/app/services/ml_service.py import. Không phụ thuộc train/tune.
+
+Khác v1:
+  * Quyết định ở MỨC PHIÊN KHÁM (giống cách mô hình được chấm điểm khi huấn luyện),
+    không bỏ phiếu từng cửa sổ 2 s.
+  * Tiền xử lý DÙNG CHUNG với huấn luyện (gait_data.prepare_signal): đổi điện áp FSR
+    sang đại lượng tỉ lệ lực → bỏ 3 s đầu/cuối → lọc thông thấp → chuẩn hóa theo phiên.
+  * Ghép 2 mô hình: P = w·P_NN + (1−w)·P_đặc-trưng, so với ngưỡng chọn trên tập DEV.
 
 Dùng:
-    from inference import InferenceEngine
-
-    engine = InferenceEngine()                      # load model 1 lần khi startup
-    result = engine.predict(raw_adc_window)         # gọi mỗi khi có data từ BLE
+    from inference import GaitInferenceEngine
+    engine = GaitInferenceEngine("ml/models/v2")
+    res = engine.predict_session(samples_mv)     # samples_mv: (T, 4) mV @ 50 Hz, thứ tự S1..S4
+    res.to_dict()
 """
+
+from __future__ import annotations
 
 import json
 import logging
-import numpy as np
-from pathlib import Path
-from typing import Optional
-import threading
-
+import os
 import sys
-import tensorflow as tf
+import threading
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
+import numpy as np
+
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 sys.path.insert(0, str(Path(__file__).parent))
-from preprocess import process_realtime_window, WINDOW_SIZE
-from model import load_trained_model, CLASS_NAMES, N_CLASSES
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    datefmt="%H:%M:%S",
-)
+from gait_data import FEATURE_NAMES, FS, TRIM_SEC, gait_features, gait_features_ext, prepare_signal, windows  # noqa: E402
+
 log = logging.getLogger(__name__)
 
-MODEL_PATH        = Path("ml/models/lstm_2606010220.h5")
+DEFAULT_MODEL_DIR = Path("ml/models/v2")
+VCC_MV = 3300.0              # điện áp cầu phân áp 3.3V–FSR–ADC–10k–GND
+MIN_SESSION_SEC = 30.0       # dưới mức này kết quả chỉ mang tính tham khảo
+MIN_STRIDES = 10
 
-# Ngưỡng confidence mặc định — window có max_proba < threshold
-# sẽ trả về label "uncertain" thay vì predict sai
-DEFAULT_CONFIDENCE_THRESHOLD = 0.70
 
+def fsr_mv_to_force(x_mv: np.ndarray, vcc: float = VCC_MV) -> np.ndarray:
+    """Điện áp trên điện trở 10 kΩ → đại lượng tỉ lệ với lực.
 
-# ---------------------------------------------------------------------------
-# Kết quả predict — trả về dạng dict sạch cho backend dùng
-# ---------------------------------------------------------------------------
-
-class PredictionResult:
+    V = Vcc·R/(R + R_fsr)  ⇒  độ dẫn của FSR  G = 1/R_fsr = V / (R·(Vcc − V)).
+    Với FSR402, G xấp xỉ tuyến tính theo lực, nên G (bỏ hằng số R) gần với tín hiệu
+    lực (Newton) của GaitPDB hơn là điện áp thô. Hằng số tỉ lệ không quan trọng vì sau
+    đó tín hiệu được chuẩn hóa theo từng kênh.
     """
-    Đóng gói kết quả predict thành object có thể serialize sang JSON.
-    """
-    __slots__ = (
-        "label", "label_index", "confidence",
-        "probabilities", "is_uncertain", "window_id",
-    )
+    v = np.clip(np.asarray(x_mv, np.float64), 0.0, 0.97 * vcc)
+    return v / (vcc - v)
 
-    def __init__(
-        self,
-        label: str,
-        label_index: int,
-        confidence: float,
-        probabilities: dict,
-        is_uncertain: bool,
-        window_id: Optional[int] = None,
-    ):
-        self.label        = label           # "Normal" / "Parkinson" / "Uncertain"
-        self.label_index  = label_index     # 0 / 1 / 2 / -1
-        self.confidence   = confidence      # 0.0 – 1.0
-        self.probabilities = probabilities  # {"Normal": 0.8, "Parkinson": 0.15}
-        self.is_uncertain = is_uncertain    # True nếu confidence < threshold
-        self.window_id    = window_id       # số thứ tự window trong session (tuỳ chọn)
+
+BASELINE_PCT = 2.0           # phân vị coi là mức "không tải" của từng kênh
+
+
+def remove_baseline(force: np.ndarray, pct: float = BASELINE_PCT) -> np.ndarray:
+    """Trừ mức nền của từng kênh (lực đè sẵn: lót giày cong, mép giày ép lên cảm biến...).
+
+    Khi đi bộ, mỗi cảm biến đều có lúc không chịu tải (pha đu) → phân vị thấp của
+    phiên ≈ mức nền. Trừ trong miền tỉ lệ lực (sau fsr_mv_to_force) là đúng vật lý: lực
+    đè sẵn cộng thêm một hằng số vào lực. GaitPDB có nền ≈ 0 N nên bước này đưa tín hiệu
+    lót giày về cùng dạng với dữ liệu huấn luyện.
+    """
+    base = np.percentile(force, pct, axis=0)
+    return np.clip(force - base, 0.0, None)
+
+
+@dataclass
+class SessionResult:
+    label: str                      # "Parkinson" | "Normal" | "Uncertain" | "Insufficient data"
+    label_index: int                # 1 | 0 | -1 (Uncertain / Insufficient data)
+    prob_parkinson: float           # xác suất ghép
+    prob_nn: float
+    prob_features: float
+    threshold: float
+    uncertain_delta: float          # vùng chưa chắc chắn: |P − ngưỡng| < delta → "Uncertain"
+    in_uncertain_band: bool
+    confidence: float               # độ tin cậy vào nhãn đã chọn (0.5–1)
+    duration_sec: float
+    n_windows: int
+    n_windows_parkinson: int        # số cửa sổ NN ≥ 0.5 (chỉ để tham khảo)
+    n_strides: int
+    sufficient_data: bool
+    window_probs: list[float] = field(default_factory=list)
+    gait: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return {
-            "label":         self.label,
-            "label_index":   self.label_index,
-            "confidence":    round(self.confidence, 4),
-            "probabilities": {k: round(v, 4) for k, v in self.probabilities.items()},
-            "is_uncertain":  self.is_uncertain,
-            "window_id":     self.window_id,
-        }
+        return asdict(self)
 
-    def __repr__(self) -> str:
-        return (
-            f"PredictionResult(label={self.label!r}, "
-            f"confidence={self.confidence:.3f}, "
-            f"uncertain={self.is_uncertain})"
+
+class GaitInferenceEngine:
+    def __init__(self, model_dir: str | Path = DEFAULT_MODEL_DIR):
+        import joblib
+        import tensorflow as tf
+        from gait_models import _augment_layer
+
+        self.model_dir = Path(model_dir)
+        cfg_path = self.model_dir / "config.json"
+        if not cfg_path.exists():
+            raise FileNotFoundError(f"Không thấy {cfg_path} — chạy `python ml/src/tune.py final` trước")
+        self.cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        nn_files = self.cfg.get("nn_models", ["gait_nn.keras"])      # nhiều seed → lấy trung bình
+        aug = _augment_layer()
+        self.nns = [tf.keras.models.load_model(self.model_dir / f, custom_objects={"Augment": aug}, compile=False)
+                    for f in nn_files]
+        self.nn = self.nns[0]
+        self.feat_fn = gait_features_ext if self.cfg.get("feature_set", "base") == "ext" else gait_features
+        self.feat_thr = float(self.cfg.get("feature_thr", 0.2))
+        self.feat_names = self.cfg.get("feature_names", FEATURE_NAMES)
+        self.feat_model = joblib.load(self.model_dir / "gait_features.joblib")
+        self.window = int(self.cfg["window"])
+        self.w = float(self.cfg["ensemble_weight_nn"])
+        self.threshold = float(self.cfg["threshold"])
+        self.delta = float(self.cfg.get("uncertain_delta", 0.0))
+        self._lock = threading.Lock()
+        log.info("GaitInferenceEngine: window=%d w_nn=%.2f thr=%.3f", self.window, self.w, self.threshold)
+
+    @property
+    def min_samples(self) -> int:
+        """Số mẫu tối thiểu để chạy được (2×3 s cắt bỏ + 1 cửa sổ + 1 s)."""
+        return 2 * TRIM_SEC * FS + self.window + FS
+
+    def predict_session(self, samples_mv: np.ndarray, fs: float = FS) -> SessionResult:
+        x = np.asarray(samples_mv, np.float64)
+        if x.ndim != 2 or x.shape[1] != 4:
+            raise ValueError(f"Cần mảng (T, 4), nhận {x.shape}")
+        if len(x) < self.min_samples:
+            raise ValueError(f"Cần ≥ {self.min_samples} mẫu ({self.min_samples / FS:.0f} s), mới có {len(x)}")
+        if fs != FS:
+            raise ValueError(f"Lót giày phải lấy mẫu {FS} Hz")
+
+        force = fsr_mv_to_force(x)
+        force = force[TRIM_SEC * FS: len(force) - TRIM_SEC * FS]
+        force = remove_baseline(force)
+
+        sig = prepare_signal(force, FS, self.cfg["cutoff"], self.cfg["norm"])
+        w = windows(sig, self.window, FS)                       # bước 1 s — giống lúc chấm điểm
+        with self._lock:
+            wp = (np.mean([m(w, training=False).numpy().ravel() for m in self.nns], axis=0)
+                  if len(w) else np.array([0.5]))
+        p_nn = float(wp.mean())
+
+        fsig = prepare_signal(force, FS, self.cfg["feature_cutoff"], "p99")
+        f = self.feat_fn(fsig, thr_frac=self.feat_thr)
+        p_feat = float(self.feat_model.predict_proba(f[None, :])[0, 1])
+
+        p = self.w * p_nn + (1 - self.w) * p_feat
+        n_strides = int(np.nan_to_num(f[FEATURE_NAMES.index("n_strides_per_min")]) * len(force) / FS / 60)
+        dur = len(x) / FS
+        sufficient = dur >= MIN_SESSION_SEC and n_strides >= MIN_STRIDES
+        is_pd = p >= self.threshold
+        in_band = abs(p - self.threshold) < self.delta
+        gait = {k: (None if not np.isfinite(v) else round(float(v), 4))
+                for k, v in zip(self.feat_names, f)
+                if k in ("stride_mean", "stride_cv", "stance_pct", "swing_cv", "cadence", "fore_heel_ratio")}
+        return SessionResult(
+            label=("Insufficient data" if not sufficient else "Uncertain" if in_band
+                   else "Parkinson" if is_pd else "Normal"),
+            label_index=(1 if is_pd else 0) if sufficient and not in_band else -1,
+            prob_parkinson=round(p, 4), prob_nn=round(p_nn, 4), prob_features=round(p_feat, 4),
+            threshold=round(self.threshold, 4), uncertain_delta=round(self.delta, 4), in_uncertain_band=bool(in_band),
+            confidence=round(float(p if is_pd else 1 - p), 4),
+            duration_sec=round(dur, 1), n_windows=int(len(wp)),
+            n_windows_parkinson=int((wp >= 0.5).sum()), n_strides=n_strides, sufficient_data=bool(sufficient),
+            window_probs=[round(float(v), 4) for v in wp], gait=gait,
         )
-
-
-# ---------------------------------------------------------------------------
-# InferenceEngine — singleton pattern, thread-safe
-# ---------------------------------------------------------------------------
-
-class InferenceEngine:
-    """
-    Load model một lần duy nhất khi khởi động backend.
-    Thread-safe: dùng Lock để tránh race condition khi nhiều request đến cùng lúc.
-
-    Cách dùng trong ml_service.py:
-        engine = InferenceEngine()          # gọi 1 lần ở module level
-        result = engine.predict(raw_window) # gọi mỗi request
-    """
-
-    _instance = None
-    _lock = threading.Lock()
-
-    def __new__(cls, model_path: Path = MODEL_PATH, **kwargs):
-        """Singleton: chỉ tạo 1 instance dù gọi InferenceEngine() nhiều lần."""
-        with cls._lock:
-            if cls._instance is None:
-                instance = super().__new__(cls)
-                instance._initialized = False
-                cls._instance = instance
-        return cls._instance
-
-    def __init__(
-        self,
-        model_path: Path = MODEL_PATH,
-        confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
-    ):
-        if self._initialized:
-            return  # singleton đã init rồi, bỏ qua
-
-        self.model_path           = Path(model_path)
-        self.confidence_threshold = confidence_threshold
-        self._model               = None
-        self._predict_lock        = threading.Lock()
-        self._model_metrics       = self._load_metrics()
-
-        self._load_model()
-        self._initialized = True
-
-    # ------------------------------------------------------------------
-    # Load
-    # ------------------------------------------------------------------
-
-    def _load_model(self) -> None:
-        log.info("InferenceEngine: loading model từ %s", self.model_path)
-        self._model = load_trained_model(self.model_path)
-        # Warm-up: chạy 1 dummy prediction để TF compile graph trước
-        dummy = np.zeros((1, WINDOW_SIZE, 4), dtype=np.float32)
-        self._model.predict(dummy, verbose=0)
-        log.info("InferenceEngine: ready — threshold=%.2f", self.confidence_threshold)
-
-    def _load_metrics(self) -> Optional[dict]:
-        """Load metrics.json từ evaluate.py để backend có thể expose model info."""
-        import glob
-        pattern = str(Path("ml/models/report") / "*" / "evaluation" / "metrics.json")
-        candidates = sorted(glob.glob(pattern), reverse=True)
-        if candidates:
-            with open(candidates[0], encoding="utf-8") as f:
-                return json.load(f)
-        fallback = Path("ml/models/evaluation/metrics.json")
-        if fallback.exists():
-            with open(fallback, encoding="utf-8") as f:
-                return json.load(f)
-        log.warning("Không tìm thấy metrics.json — model chưa được evaluate")
-        return None
-
-    # ------------------------------------------------------------------
-    # Predict — 1 window
-    # ------------------------------------------------------------------
-
-    def predict(
-        self,
-        raw_adc: np.ndarray,
-        window_id: Optional[int] = None,
-    ) -> PredictionResult:
-        """
-        Nhận data thô từ ESP32/ADS1115, trả về PredictionResult.
-
-        Tham số:
-            raw_adc   : np.ndarray shape (100, 4), dtype float32
-                        Col 0,1 = ADS1115 (0–32767)
-                        Col 2,3 = ESP32 ADC (0–4095)
-            window_id : số thứ tự window trong session, để frontend track
-
-        Quy trình nội bộ:
-            raw_adc (100,4)
-              → process_realtime_window()   # normalize + filter
-              → model.predict()             # (1,3) softmax
-              → so sánh với threshold
-              → PredictionResult
-        """
-        # Preprocessing — dùng đúng hàm trong preprocess.py
-        X = process_realtime_window(raw_adc)    # (1, 100, 4)
-
-        # Inference — thread-safe
-        with self._predict_lock:
-            proba = self._model.predict(X, verbose=0)   # (1, 3)
-
-        proba = proba[0]    # (3,) — bỏ batch dimension
-        best_idx    = int(np.argmax(proba))
-        confidence  = float(proba[best_idx])
-        is_uncertain = confidence < self.confidence_threshold
-
-        probabilities = {CLASS_NAMES[i]: float(proba[i]) for i in range(N_CLASSES)}
-
-        if is_uncertain:
-            label       = "Uncertain"
-            label_index = -1
-        else:
-            label       = CLASS_NAMES[best_idx]
-            label_index = best_idx
-
-        return PredictionResult(
-            label        = label,
-            label_index  = label_index,
-            confidence   = confidence,
-            probabilities = probabilities,
-            is_uncertain  = is_uncertain,
-            window_id    = window_id,
-        )
-
-    # ------------------------------------------------------------------
-    # Predict batch — nhiều window cùng lúc (dùng cho cuối session)
-    # ------------------------------------------------------------------
-
-    def predict_batch(
-        self,
-        raw_adc_batch: np.ndarray,
-    ) -> list[PredictionResult]:
-        """
-        Predict nhiều window cùng lúc — hiệu quả hơn gọi predict() nhiều lần.
-        Dùng ở cuối session khi backend xử lý toàn bộ data một lần.
-
-        Tham số:
-            raw_adc_batch : shape (N, 100, 4)
-
-        Trả về:
-            list[PredictionResult] độ dài N
-        """
-        if raw_adc_batch.ndim != 3 or raw_adc_batch.shape[1:] != (WINDOW_SIZE, 4):
-            raise ValueError(
-                f"Kích thước không đúng: nhận {raw_adc_batch.shape}, "
-                f"cần (N, {WINDOW_SIZE}, 4)"
-            )
-
-        # Preprocessing từng window
-        X_list = [
-            process_realtime_window(raw_adc_batch[i])[0]   # bỏ batch dim → (100,4)
-            for i in range(len(raw_adc_batch))
-        ]
-        X = np.stack(X_list, axis=0)    # (N, 100, 4)
-
-        with self._predict_lock:
-            probas = self._model.predict(X, batch_size=32, verbose=0)   # (N, 3)
-
-        results = []
-        for i, proba in enumerate(probas):
-            best_idx     = int(np.argmax(proba))
-            confidence   = float(proba[best_idx])
-            is_uncertain = confidence < self.confidence_threshold
-            probabilities = {CLASS_NAMES[j]: float(proba[j]) for j in range(N_CLASSES)}
-
-            results.append(PredictionResult(
-                label        = "Uncertain" if is_uncertain else CLASS_NAMES[best_idx],
-                label_index  = -1 if is_uncertain else best_idx,
-                confidence   = confidence,
-                probabilities = probabilities,
-                is_uncertain  = is_uncertain,
-                window_id    = i,
-            ))
-
-        return results
-
-    # ------------------------------------------------------------------
-    # Aggregate kết quả toàn session → 1 diagnosis
-    # ------------------------------------------------------------------
-
-    def aggregate_session(
-        self,
-        results: list[PredictionResult],
-        min_confident_ratio: float = 0.5,
-    ) -> dict:
-        """
-        Sau khi predict xong toàn bộ window của 1 session (5–10 phút đi bộ),
-        tổng hợp thành 1 kết quả chẩn đoán cuối.
-
-        Chiến lược: majority vote trên các window confident (không uncertain).
-        Nếu < min_confident_ratio window đủ confident → kết quả "Insufficient data".
-
-        Trả về dict:
-            {
-                "diagnosis":         "Parkinson",
-                "confidence_mean":   0.847,
-                "label_index":       1,
-                "vote_distribution": {"Normal": 12, "Parkinson": 45},
-                "total_windows":     70,
-                "confident_windows": 60,
-                "confident_ratio":   0.857,
-                "sufficient_data":   True,
-            }
-        """
-        total = len(results)
-        if total == 0:
-            return {"diagnosis": "No data", "sufficient_data": False}
-
-        confident = [r for r in results if not r.is_uncertain]
-        confident_ratio = len(confident) / total
-
-        if confident_ratio < min_confident_ratio:
-            log.warning(
-                "Chỉ có %.1f%% window confident — không đủ để chẩn đoán",
-                confident_ratio * 100,
-            )
-            return {
-                "diagnosis":       "Insufficient data",
-                "confident_ratio": round(confident_ratio, 4),
-                "total_windows":   total,
-                "sufficient_data": False,
-            }
-
-        # Majority vote
-        vote_counts = {name: 0 for name in CLASS_NAMES}
-        for r in confident:
-            vote_counts[r.label] += 1
-
-        diagnosis    = max(vote_counts, key=vote_counts.get)
-        diagnosis_idx = CLASS_NAMES.index(diagnosis)
-        conf_mean    = float(np.mean([r.confidence for r in confident]))
-
-        return {
-            "diagnosis":         diagnosis,
-            "confidence_mean":   round(conf_mean, 4),
-            "label_index":       diagnosis_idx,
-            "vote_distribution": vote_counts,
-            "total_windows":     total,
-            "confident_windows": len(confident),
-            "confident_ratio":   round(confident_ratio, 4),
-            "sufficient_data":   True,
-        }
-
-    # ------------------------------------------------------------------
-    # Info
-    # ------------------------------------------------------------------
 
     @property
     def model_info(self) -> dict:
-        """Trả về thông tin model để backend expose qua GET /model/info."""
-        info = {
-            "model_path":            str(self.model_path),
-            "confidence_threshold":  self.confidence_threshold,
-            "classes":               CLASS_NAMES,
-            "input_shape":           [WINDOW_SIZE, 4],
-            "n_parameters":          int(self._model.count_params()) if self._model else 0,
+        report = {}
+        rp = Path("ml/experiments/tuning/final_report.json")
+        if rp.exists():
+            report = json.loads(rp.read_text(encoding="utf-8")).get("test_subject", {}).get("ensemble", {})
+        return {
+            "model_path": str(self.model_dir), "confidence_threshold": self.threshold,
+            "classes": ["Normal", "Parkinson"], "input_shape": [self.window, 4],
+            "n_parameters": int(sum(m.count_params() for m in self.nns)),
+            "eval_accuracy": report.get("accuracy"), "eval_roc_auc": report.get("auc"),
+            "eval_macro_f1": report.get("balanced_accuracy"),
         }
-        if self._model_metrics:
-            info["eval_accuracy"]    = self._model_metrics.get("accuracy")
-            info["eval_roc_auc"]     = self._model_metrics.get("roc_auc_macro")
-            info["eval_macro_f1"]    = self._model_metrics.get("macro_f1")
-        return info
 
-
-# ---------------------------------------------------------------------------
-# Chạy trực tiếp — kiểm tra nhanh không cần model thật
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    import sys
-
-    log.info("=== Kiểm tra inference.py (không cần model thật) ===")
-
-    # Test PredictionResult
-    r = PredictionResult(
-        label="Parkinson",
-        label_index=1,
-        confidence=0.87,
-        probabilities={"Normal": 0.13, "Parkinson": 0.87},
-        is_uncertain=False,
-        window_id=42,
-    )
-    d = r.to_dict()
-    assert d["label"] == "Parkinson"
-    assert d["window_id"] == 42
-    assert abs(sum(d["probabilities"].values()) - 1.0) < 0.01
-    log.info("PredictionResult.to_dict(): OK — %s", d)
-
-    # Test aggregate_session với mock results
-    mock_results = (
-        [PredictionResult("Parkinson", 1, 0.85, {}, False)] * 45 +
-        [PredictionResult("Normal",    0, 0.80, {}, False)] * 12 +
-        [PredictionResult("Normal",    0, 0.75, {}, False)] *  3 +
-        [PredictionResult("Uncertain", -1, 0.55, {}, True)] * 10
-    )
-
-    # Tạo engine giả (không load model thật)
-    engine = object.__new__(InferenceEngine)
-    engine.confidence_threshold = DEFAULT_CONFIDENCE_THRESHOLD
-    engine._model = None
-    engine._initialized = True
-    engine._model_metrics = None
-
-    agg = engine.aggregate_session(mock_results)
-    assert agg["diagnosis"] == "Parkinson", f"Sai: {agg['diagnosis']}"
-    assert agg["sufficient_data"] is True
-    assert agg["total_windows"] == 70
-    log.info("aggregate_session(): OK — %s", agg)
-
-    # Test insufficient data
-    few_results = [PredictionResult("Uncertain", -1, 0.40, {}, True)] * 10
-    agg2 = engine.aggregate_session(few_results)
-    assert agg2["sufficient_data"] is False
-    log.info("aggregate_session (insufficient): OK — %s", agg2)
-
-    log.info("=== Tất cả test PASSED ===")
+    # Kiểm tra nhanh trên 1 bản ghi GaitPDB (giả lập điện áp lót giày từ lực Newton)
+    from gait_data import load_recordings
+    logging.basicConfig(level=logging.INFO)
+    eng = GaitInferenceEngine()
+    for r in load_recordings()[:4]:
+        f = r.right[::2]                                          # 100 → 50 Hz
+        v = VCC_MV * f / (f + np.percentile(f, 99) + 1e-6)        # mô phỏng cầu phân áp FSR
+        print(r.file, r.label, eng.predict_session(v).to_dict() | {"window_probs": "..."})
