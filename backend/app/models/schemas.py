@@ -54,7 +54,7 @@ class SessionStatus(str):
 class PatientCreate(BaseModel):
     """Body khi POST /patients — tạo bệnh nhân mới."""
     full_name:   str            = Field(..., min_length=2, max_length=120, examples=["Nguyễn Văn A"])
-    birth_year:  int            = Field(..., ge=1900, le=2025, examples=[1955])
+    birth_year:  int            = Field(..., ge=1900, examples=[1955])
     gender:      str            = Field(..., pattern="^(male|female|other)$")
     phone:       Optional[str]  = Field(None, max_length=20)
     notes:       Optional[str]  = Field(None, max_length=500)
@@ -63,6 +63,13 @@ class PatientCreate(BaseModel):
     @classmethod
     def strip_name(cls, v: str) -> str:
         return v.strip()
+
+    @field_validator("birth_year")
+    @classmethod
+    def not_in_future(cls, v: int) -> int:
+        if v > datetime.now().year:
+            raise ValueError("Năm sinh không được lớn hơn năm hiện tại")
+        return v
 
 
 class PatientResponse(BaseModel):
@@ -110,6 +117,7 @@ class SessionResponse(BaseModel):
     started_at:   datetime
     ended_at:     Optional[datetime]
     duration_sec: Optional[float]   # tính từ started_at → ended_at
+    diagnosis:    Optional[str] = None   # nhãn chẩn đoán nếu phiên đã có báo cáo
 
     model_config = {"from_attributes": True}
 
@@ -118,54 +126,46 @@ class SessionResponse(BaseModel):
 # Sensor Data
 # ---------------------------------------------------------------------------
 
+SENSOR_MAX_MV = 3300   # cả 4 kênh là điện áp mV (firmware v2)
+
+
 class SensorWindow(BaseModel):
     """
-    1 cửa sổ dữ liệu gồm 100 timestep × 4 sensor.
-    Gửi từ frontend → POST /sessions/{id}/data hoặc qua WebSocket.
+    Một đoạn tín hiệu liên tục 50 Hz × 4 cảm biến (đơn vị mV, 0–3300).
+    Gửi từ frontend → POST /sessions/{id}/data (lưu InfluxDB) hoặc POST /predict
+    (dự đoán cả đoạn — cần ≥ ~20 s tín hiệu).
 
-    s1: ụ ngón cái      — ESP32 ADC (0–4095)
-    s2: ngón cái        — ADS1115 3.3V (0–26400)
-    s3: ụ ngón út       — ESP32 ADC (0–4095)
-    s4: gót chân        — ESP32 ADC (0–4095)
+    s1: ụ ngón cái (ADC nội) | s2: ngón cái (ADS1115) | s3: ụ ngón út | s4: gót chân
     """
     session_id:  int
     window_id:   int                       = Field(..., ge=0)
     timestamp:   datetime
-    s1:          list[float]               = Field(..., min_length=100, max_length=100)
-    s2:          list[float]               = Field(..., min_length=100, max_length=100)
-    s3:          list[float]               = Field(..., min_length=100, max_length=100)
-    s4:          list[float]               = Field(..., min_length=100, max_length=100)
+    s1:          list[float]               = Field(..., min_length=1, max_length=200_000)
+    s2:          list[float]               = Field(..., min_length=1, max_length=200_000)
+    s3:          list[float]               = Field(..., min_length=1, max_length=200_000)
+    s4:          list[float]               = Field(..., min_length=1, max_length=200_000)
 
     @model_validator(mode="after")
     def check_sensor_ranges(self) -> SensorWindow:
-        for name, values, max_val in [
-            ("s1", self.s1, 4095),
-            ("s2", self.s2, 26400),
-            ("s3", self.s3, 4095),
-            ("s4", self.s4, 4095),
-        ]:
-            if any(v < 0 or v > max_val for v in values):
-                raise ValueError(
-                    f"Sensor {name}: giá trị ngoài range [0, {max_val}]"
-                )
+        if not (len(self.s1) == len(self.s2) == len(self.s3) == len(self.s4)):
+            raise ValueError("4 kênh phải có cùng số mẫu")
+        for name, values in [("s1", self.s1), ("s2", self.s2), ("s3", self.s3), ("s4", self.s4)]:
+            if any(v < 0 or v > SENSOR_MAX_MV for v in values):
+                raise ValueError(f"Sensor {name}: giá trị ngoài range [0, {SENSOR_MAX_MV}] mV")
         return self
 
     def to_numpy(self):
-        """Chuyển 4 list → numpy array (100, 4) cho InferenceEngine."""
+        """Chuyển 4 list → numpy array (T, 4)."""
         import numpy as np
         return np.column_stack([self.s1, self.s2, self.s3, self.s4]).astype(np.float32)
 
 
 class SensorReading(BaseModel):
-    """
-    1 sample đơn lẻ từ BLE (50Hz).
-    Dùng cho WebSocket stream — frontend gửi từng sample,
-    backend tích lũy đủ 100 → tạo SensorWindow.
-    """
-    s1: float = Field(..., ge=0, le=4095)    # ESP32 ADC 12-bit
-    s2: float = Field(..., ge=0, le=26400)   # ADS1115 GAIN_ONE
-    s3: float = Field(..., ge=0, le=4095)    # ESP32 ADC 12-bit
-    s4: float = Field(..., ge=0, le=4095)    # ESP32 ADC 12-bit
+    """1 mẫu BLE (50 Hz) gửi qua WebSocket. Đơn vị mV."""
+    s1: float = Field(..., ge=0, le=SENSOR_MAX_MV)
+    s2: float = Field(..., ge=0, le=SENSOR_MAX_MV)
+    s3: float = Field(..., ge=0, le=SENSOR_MAX_MV)
+    s4: float = Field(..., ge=0, le=SENSOR_MAX_MV)
     ts: float = Field(..., description="Unix timestamp (ms)")
 
 
@@ -180,19 +180,24 @@ class PredictionRequest(BaseModel):
 
 
 class WindowPrediction(BaseModel):
-    """Kết quả predict cho 1 window đơn lẻ."""
+    """Ước lượng TẠM THỜI trong lúc đo, tính trên toàn bộ tín hiệu đã nhận đến lúc đó.
+    window_id = số thứ tự lần cập nhật."""
     window_id:     int
     label:         str    = Field(..., examples=["Parkinson"])
     label_index:   int    = Field(..., ge=-1, le=1)
     confidence:    float  = Field(..., ge=0.0, le=1.0)
-    is_uncertain:  bool
-    probabilities: dict[str, float]   # {"Normal": 0.08, "Parkinson": 0.87}
+    is_uncertain:  bool                # chưa đủ dữ liệu (< 30 s / < 10 bước) hoặc P nằm trong vùng chưa chắc chắn
+    probabilities: dict[str, float]   # {"Normal": 0.2, "Parkinson": 0.8}
+    duration_sec:  Optional[float] = None
+    n_strides:     Optional[int]   = None
 
 
 class SessionDiagnosis(BaseModel):
     """
-    Kết quả tổng hợp cuối session — từ aggregate_session() của InferenceEngine.
-    Trả về khi PATCH /sessions/{id}/end hoặc GET /sessions/{id}/diagnosis.
+    Kết quả cuối phiên — mô hình v2 quyết định ở MỨC PHIÊN:
+      prob_parkinson = w·prob_nn + (1−w)·prob_features, so với threshold.
+    vote_distribution / total_windows / confident_windows giữ lại để tương thích giao diện:
+    đếm các cửa sổ (bước 1 s) theo xác suất của mạng nơ-ron (≥ 0.5 → Parkinson).
     """
     diagnosis:         str    = Field(..., examples=["Parkinson"])
     label_index:       int    = Field(..., ge=-1, le=1)
@@ -202,6 +207,14 @@ class SessionDiagnosis(BaseModel):
     confident_windows: int
     confident_ratio:   float  = Field(..., ge=0.0, le=1.0)
     sufficient_data:   bool
+    prob_parkinson:    Optional[float] = None
+    prob_nn:           Optional[float] = None
+    prob_features:     Optional[float] = None
+    threshold:         Optional[float] = None
+    uncertain_delta:   Optional[float] = None    # "Uncertain" khi |prob_parkinson − threshold| < uncertain_delta
+    duration_sec:      Optional[float] = None
+    n_strides:         Optional[int]   = None
+    gait:              dict[str, Optional[float]] = Field(default_factory=dict)
 
 
 class PredictionResponse(BaseModel):
@@ -321,10 +334,10 @@ if __name__ == "__main__":
         "session_id": 1,
         "window_id":  0,
         "timestamp":  datetime.now().isoformat(),
-        "s1": [float(i * 100) for i in range(100)],    # ADS1115 range
-        "s2": [float(i * 200) for i in range(100)],
-        "s3": [float(i * 20)  for i in range(100)],    # ESP32 ADC range
-        "s4": [float(i * 30)  for i in range(100)],
+        "s1": [float(i * 30) for i in range(100)],     # mV
+        "s2": [float(i * 20) for i in range(100)],
+        "s3": [float(i * 10) for i in range(100)],
+        "s4": [float(i * 33) for i in range(100)],
     }
     w = SensorWindow(**window_data)
     arr = w.to_numpy()

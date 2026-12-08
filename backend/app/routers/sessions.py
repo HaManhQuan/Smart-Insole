@@ -29,13 +29,12 @@ from app.services.db_service import (
     get_influx,
     create_session,
     get_session_by_id,
-    end_session,
     get_patient,
     get_predictions_by_session,
-    save_report,
     InfluxDBService,
 )
 from app.services.ml_service import ml_service
+from app.services.session_service import SessionNotFound, finalize_session, report_to_diagnosis
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -49,6 +48,22 @@ def _session_or_404(session_id: int, db: Session):
     if not s:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session id={session_id}")
     return s
+
+
+def session_response(s) -> SessionResponse:
+    return SessionResponse(
+        id=s.id, patient_id=s.patient_id, status=s.status, notes=s.notes,
+        started_at=s.started_at, ended_at=s.ended_at, duration_sec=s.duration_sec,
+        diagnosis=s.report.diagnosis if s.report is not None else None,
+    )
+
+
+def _pred_from_row(r) -> WindowPrediction:
+    return WindowPrediction(
+        window_id=r.window_id, label=r.label, label_index=r.label_index,
+        confidence=r.confidence, is_uncertain=r.is_uncertain,
+        probabilities={"Normal": r.prob_normal, "Parkinson": r.prob_parkinson},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -73,13 +88,7 @@ def start_session(
             detail=f"Không tìm thấy bệnh nhân id={body.patient_id}",
         )
 
-    session = create_session(db, body)
-    return SessionResponse(
-        id=session.id, patient_id=session.patient_id,
-        status=session.status, notes=session.notes,
-        started_at=session.started_at, ended_at=session.ended_at,
-        duration_sec=session.duration_sec,
-    )
+    return session_response(create_session(db, body))
 
 
 @router.get(
@@ -89,13 +98,7 @@ def start_session(
     responses={404: {"model": ErrorResponse}},
 )
 def get_session(session_id: int, db: Session = Depends(get_db)):
-    s = _session_or_404(session_id, db)
-    return SessionResponse(
-        id=s.id, patient_id=s.patient_id,
-        status=s.status, notes=s.notes,
-        started_at=s.started_at, ended_at=s.ended_at,
-        duration_sec=s.duration_sec,
-    )
+    return session_response(_session_or_404(session_id, db))
 
 
 @router.patch(
@@ -104,54 +107,25 @@ def get_session(session_id: int, db: Session = Depends(get_db)):
     summary="Kết thúc phiên — tổng hợp chẩn đoán",
     responses={404: {"model": ErrorResponse}, 400: {"model": ErrorResponse}},
 )
-def end_session_and_diagnose(
+async def end_session_and_diagnose(
     session_id: int,
     body:       SessionEnd    = SessionEnd(),
     db:         Session       = Depends(get_db),
 ):
     """
-    Kết thúc phiên khám và trả về chẩn đoán tổng hợp từ tất cả window.
-    Lưu SessionDiagnosis vào bảng reports.
+    Kết thúc phiên và chẩn đoán trên TOÀN BỘ tín hiệu của phiên.
+    Idempotent: nếu phiên đã kết thúc (ví dụ qua WebSocket session_end) thì trả lại
+    chẩn đoán đã lưu thay vì báo lỗi.
     """
     s = _session_or_404(session_id, db)
-    if s.status != "active":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Session id={session_id} đã ở trạng thái '{s.status}'",
-        )
-
-    # Lấy tất cả predictions đã lưu
-    pred_rows = get_predictions_by_session(db, session_id)
-    if not pred_rows:
-        raise HTTPException(
-            status_code=400,
-            detail="Không có dữ liệu predict — hãy đo ít nhất 1 window trước khi kết thúc",
-        )
-
-    # Chuyển ORM rows → Pydantic WindowPrediction
-    predictions = [
-        WindowPrediction(
-            window_id     = r.window_id,
-            label         = r.label,
-            label_index   = r.label_index,
-            confidence    = r.confidence,
-            is_uncertain  = r.is_uncertain,
-            probabilities = {
-                "Normal":    r.prob_normal,
-                "Parkinson": r.prob_parkinson,
-            },
-        )
-        for r in pred_rows
-    ]
-
-    # Tổng hợp chẩn đoán
-    diagnosis = ml_service.finalize_session(session_id, predictions)
-
-    # Đóng session + lưu report
-    end_session(db, session_id, notes=body.notes)
-    save_report(db, session_id, diagnosis, doctor_notes=body.notes)
-
-    return diagnosis
+    if s.status == "cancelled":
+        raise HTTPException(status_code=400, detail=f"Session id={session_id} đã bị hủy")
+    try:
+        return await finalize_session(db, session_id, notes=body.notes)
+    except SessionNotFound:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session id={session_id}")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=f"Không chẩn đoán được: {e}")
 
 
 @router.post(
@@ -167,8 +141,8 @@ def ingest_sensor_window(
     influx:     InfluxDBService  = Depends(get_influx),
 ):
     """
-    Frontend gọi endpoint này sau mỗi window (mỗi 2 giây).
-    Data ghi thẳng vào InfluxDB — không qua PostgreSQL.
+    Chế độ REST (không dùng WebSocket): frontend gửi từng đoạn tín hiệu.
+    Ghi InfluxDB và thêm vào bộ đệm của phiên để PATCH /end chẩn đoán được.
     """
     s = _session_or_404(session_id, db)
     if s.status != "active":
@@ -176,6 +150,10 @@ def ingest_sensor_window(
             status_code=400,
             detail=f"Session id={session_id} đã kết thúc, không nhận data mới",
         )
+
+    buf = ml_service.get_buffer(session_id)
+    for v in zip(window.s1, window.s2, window.s3, window.s4):
+        buf.add(*v)
 
     influx.write_sensor_window(
         session_id = session_id,
@@ -199,26 +177,13 @@ def get_session_predictions(session_id: int, db: Session = Depends(get_db)):
     _session_or_404(session_id, db)
     rows = get_predictions_by_session(db, session_id)
 
-    predictions = [
-        WindowPrediction(
-            window_id     = r.window_id,
-            label         = r.label,
-            label_index   = r.label_index,
-            confidence    = r.confidence,
-            is_uncertain  = r.is_uncertain,
-            probabilities = {
-                "Normal":    r.prob_normal,
-                "Parkinson": r.prob_parkinson,
-            },
-        )
-        for r in rows
-    ]
-
+    predictions = [_pred_from_row(r) for r in rows]
+    s = get_session_by_id(db, session_id)
     return SessionPredictionHistory(
         session_id  = session_id,
         total       = len(predictions),
         predictions = predictions,
-        diagnosis   = None,   # None nếu session chưa kết thúc
+        diagnosis   = report_to_diagnosis(s.report) if s.report is not None else None,
     )
 
 
@@ -235,17 +200,4 @@ def get_session_diagnosis(session_id: int, db: Session = Depends(get_db)):
             status_code=400,
             detail="Session chưa có báo cáo — gọi PATCH /sessions/{id}/end trước",
         )
-    r = s.report
-    return SessionDiagnosis(
-        diagnosis         = r.diagnosis,
-        label_index       = next(
-            (i for i, n in enumerate(["Normal", "Parkinson"])
-             if n == r.diagnosis), -1
-        ),
-        confidence_mean   = r.confidence_mean,
-        vote_distribution = {},   # không lưu vote distribution trong DB, dùng predictions để tính lại
-        total_windows     = r.total_windows,
-        confident_windows = round(r.total_windows * r.confident_ratio),
-        confident_ratio   = r.confident_ratio,
-        sufficient_data   = True,
-    )
+    return report_to_diagnosis(s.report)

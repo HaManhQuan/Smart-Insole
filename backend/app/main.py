@@ -2,13 +2,13 @@
 main.py — FastAPI Entry Point
 ===============================
 Chạy local:
-    uvicorn app.main:app --reload --port 8000
+    uvicorn app.main:app --reload --port 8100
 
 Chạy qua Docker:
     docker-compose up
 
-Swagger UI: http://localhost:8000/docs
-ReDoc     : http://localhost:8000/redoc
+Swagger UI: http://localhost:8100/docs
+ReDoc     : http://localhost:8100/redoc
 """
 
 import logging
@@ -76,7 +76,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.warning("ML model load failed (non-fatal): %s", e)
 
-    log.info("=== API ready — http://localhost:8000/docs ===")
+    log.info("=== API ready — http://localhost:8100/docs ===")
 
     yield   # ← app đang chạy
 
@@ -103,8 +103,8 @@ Backend cho hệ thống phát hiện Parkinson qua lót giày thông minh.
 2. **Bắt đầu phiên khám** → `POST /api/v1/sessions`
 3. **Kết nối BLE** → WebSocket `/api/v1/ws/session/{id}`
 4. **Stream sensor data** → 50Hz qua WebSocket
-5. **Nhận kết quả real-time** → `window_result` messages
-6. **Kết thúc phiên** → `PATCH /api/v1/sessions/{id}/end`
+5. **Nhận ước lượng tạm thời** → `window_result` mỗi 5 giây
+6. **Kết thúc phiên** → gửi `session_end` qua WebSocket (hoặc `PATCH /api/v1/sessions/{id}/end`)
 7. **Xem báo cáo** → `GET /api/v1/sessions/{id}/diagnosis`
 """,
     docs_url     = "/docs",
@@ -181,14 +181,13 @@ def health_check():
     influx_status = check_influx_health()
     ml_ready      = ml_service.is_ready()
 
-    overall = (
-        pg_status["status"] == "ok"
-        and influx_status["status"] == "ok"
-        and ml_ready
-    )
+    # PostgreSQL + mô hình là bắt buộc → thiếu thì 503 (Docker healthcheck báo unhealthy).
+    # InfluxDB chỉ dùng để lưu tín hiệu thô → thiếu thì "degraded" nhưng vẫn 200.
+    critical_ok = pg_status["status"] == "ok" and ml_ready
+    overall = critical_ok and influx_status["status"] == "ok"
 
-    return {
-        "status":     "ok" if overall else "degraded",
+    body = {
+        "status":     "ok" if overall else ("degraded" if critical_ok else "error"),
         "version":    settings.APP_VERSION,
         "services": {
             "postgres": pg_status,
@@ -196,6 +195,7 @@ def health_check():
             "ml_model": {"status": "ok" if ml_ready else "unavailable"},
         },
     }
+    return JSONResponse(status_code=200 if critical_ok else 503, content=body)
 
 
 @app.get("/", tags=["system"], include_in_schema=False)

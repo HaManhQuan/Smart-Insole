@@ -1,27 +1,27 @@
 """
-ml_service.py — ML Service Bridge
-====================================
-Cầu nối giữa inference.py và FastAPI routers.
-Routers KHÔNG import inference.py trực tiếp — chỉ import từ file này.
+ml_service.py — Cầu nối giữa mô hình (ml/src/inference.py) và FastAPI
+=====================================================================
+Pipeline v2 quyết định ở MỨC PHIÊN KHÁM:
+  * Mỗi phiên có một SessionBuffer giữ TOÀN BỘ tín hiệu (mV, 50 Hz).
+  * Trong lúc đo, cứ LIVE_UPDATE_SEC giây chạy lại mô hình trên toàn bộ tín hiệu đã
+    nhận → gửi ước lượng tạm thời (window_result).
+  * Khi kết thúc: chạy mô hình một lần trên cả phiên → SessionDiagnosis → lưu báo cáo.
+    finalize() có khóa theo phiên và idempotent: WebSocket session_end và
+    PATCH /sessions/{id}/end gọi cùng hàm, gọi lần hai trả lại báo cáo đã lưu.
 
-Lý do tách biệt:
-  - ml_service.py xử lý business logic (validate, log, error handling)
-  - inference.py chỉ thuần ML (load model, predict)
-  - Dễ mock khi test routers mà không cần load TensorFlow
-
-Import trong routers:
+Routers chỉ import từ file này:
     from app.services.ml_service import ml_service
-    result = await ml_service.predict_window(window)
-    diagnosis = ml_service.finalize_session(session_id, predictions)
 """
 
 from __future__ import annotations
 
-import sys
+import asyncio
 import logging
+import sys
 import time
 from pathlib import Path
 from typing import Optional
+
 import numpy as np
 
 _ML_SRC = Path(__file__).parents[3] / "ml" / "src"
@@ -29,46 +29,102 @@ if str(_ML_SRC) not in sys.path:
     sys.path.insert(0, str(_ML_SRC))
 
 from app.config import settings
-from app.models.schemas import (
-    SensorWindow,
-    WindowPrediction,
-    SessionDiagnosis,
-)
+from app.models.schemas import SessionDiagnosis, WindowPrediction
 
 log = logging.getLogger(__name__)
 
+MAX_KEPT_BUFFERS = 20          # số phiên chưa kết thúc giữ trong RAM (tránh rò bộ nhớ)
+
 
 # ---------------------------------------------------------------------------
-# Lazy import TensorFlow — chỉ load khi cần, không lúc import module
+# Lazy-load engine (TensorFlow nặng, chỉ load khi cần)
 # ---------------------------------------------------------------------------
 
 _engine = None
+_engine_error: Optional[str] = None
+_engine_failed_at = 0.0
+RETRY_LOAD_SEC = 60            # sau khi load lỗi, chờ 60 s mới thử lại (không load lại mỗi mẫu)
 
 
 def _get_engine():
-    """
-    Lazy-load InferenceEngine.
-    Tách ra để:
-      1. Backend start nhanh hơn (không chờ TF load lúc import)
-      2. Dễ mock trong unit test
-      3. Nếu model chưa có, chỉ lỗi khi predict — không crash toàn bộ app
-    """
-    global _engine
+    global _engine, _engine_error, _engine_failed_at
     if _engine is None:
+        if _engine_error and time.time() - _engine_failed_at < RETRY_LOAD_SEC:
+            raise RuntimeError(f"Mô hình chưa sẵn sàng: {_engine_error}")
         try:
-            from inference import InferenceEngine
-            _engine = InferenceEngine(
-                model_path=settings.MODEL_PATH,
-                confidence_threshold=settings.CONFIDENCE_THRESHOLD,
-            )
-            log.info("InferenceEngine loaded: %s", settings.MODEL_PATH)
-        except FileNotFoundError as e:
-            log.error("Model không tìm thấy: %s", e)
-            raise
-        except Exception as e:
-            log.error("Lỗi khi load InferenceEngine: %s", e)
+            from inference import GaitInferenceEngine
+            _engine = GaitInferenceEngine(settings.MODEL_PATH)
+            _engine_error = None
+            log.info("GaitInferenceEngine loaded: %s", settings.MODEL_PATH)
+        except Exception as e:  # noqa: BLE001
+            _engine_error, _engine_failed_at = str(e), time.time()
+            log.error("Không load được mô hình: %s", e)
             raise
     return _engine
+
+
+# ---------------------------------------------------------------------------
+# Bộ đệm tín hiệu của một phiên
+# ---------------------------------------------------------------------------
+
+class SessionBuffer:
+    """Giữ toàn bộ mẫu của 1 phiên (dạng list các khối numpy để append nhanh)."""
+
+    def __init__(self, session_id: int):
+        self.session_id = session_id
+        self._chunks: list[np.ndarray] = []
+        self._pending: list[tuple[float, float, float, float]] = []
+        self.n = 0
+        self.updates = 0                # số lần đã gửi ước lượng tạm thời
+        self._last_update_n = 0
+        self.created = time.time()
+
+    def add(self, s1: float, s2: float, s3: float, s4: float) -> None:
+        self._pending.append((s1, s2, s3, s4))
+        self.n += 1
+        if len(self._pending) >= 500:
+            self._chunks.append(np.asarray(self._pending, np.float32)); self._pending = []
+
+    def to_numpy(self) -> np.ndarray:
+        parts = self._chunks + ([np.asarray(self._pending, np.float32)] if self._pending else [])
+        return np.concatenate(parts) if parts else np.empty((0, 4), np.float32)
+
+    def due_for_update(self, every: int, min_samples: int) -> bool:
+        return self.n >= min_samples and self.n - self._last_update_n >= every
+
+    def mark_updated(self) -> None:
+        self._last_update_n = self.n
+        self.updates += 1
+
+
+# ---------------------------------------------------------------------------
+# Chuyển kết quả engine → schema
+# ---------------------------------------------------------------------------
+
+def _to_diagnosis(r) -> SessionDiagnosis:
+    n_pd = r.n_windows_parkinson
+    n_norm = r.n_windows - n_pd
+    agree = n_pd if r.label_index == 1 else n_norm
+    return SessionDiagnosis(
+        diagnosis=r.label, label_index=r.label_index, confidence_mean=r.confidence,
+        vote_distribution={"Normal": n_norm, "Parkinson": n_pd},
+        total_windows=r.n_windows, confident_windows=agree,
+        confident_ratio=agree / r.n_windows if r.n_windows else 0.0,
+        sufficient_data=r.sufficient_data, prob_parkinson=r.prob_parkinson, prob_nn=r.prob_nn,
+        prob_features=r.prob_features, threshold=r.threshold, uncertain_delta=r.uncertain_delta,
+        duration_sec=r.duration_sec,
+        n_strides=r.n_strides, gait=r.gait,
+    )
+
+
+def insufficient_diagnosis(n_samples: int, reason: str = "") -> SessionDiagnosis:
+    if reason:
+        log.info("Insufficient data: %s", reason)
+    return SessionDiagnosis(
+        diagnosis="Insufficient data", label_index=-1, confidence_mean=0.0, vote_distribution={},
+        total_windows=0, confident_windows=0, confident_ratio=0.0, sufficient_data=False,
+        duration_sec=round(n_samples / settings.SENSOR_SAMPLE_RATE_HZ, 1),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -76,326 +132,83 @@ def _get_engine():
 # ---------------------------------------------------------------------------
 
 class MLService:
-    """
-    Service layer cho ML operations.
-    Instantiate 1 lần ở module level → dùng như singleton.
+    def __init__(self):
+        self._buffers: dict[int, SessionBuffer] = {}
+        self._locks: dict[int, asyncio.Lock] = {}
 
-    Nhiệm vụ:
-      - Validate input trước khi predict
-      - Gọi InferenceEngine
-      - Đổi PredictionResult → Pydantic schema (WindowPrediction)
-      - Log latency và kết quả
-      - Aggregate kết quả session → SessionDiagnosis
-    """
+    # -------- bộ đệm phiên ------------------------------------------------
+    def get_buffer(self, session_id: int) -> SessionBuffer:
+        if session_id not in self._buffers:
+            if len(self._buffers) >= MAX_KEPT_BUFFERS:          # bỏ phiên cũ nhất
+                oldest = min(self._buffers.values(), key=lambda b: b.created)
+                self._buffers.pop(oldest.session_id, None)
+            self._buffers[session_id] = SessionBuffer(session_id)
+        return self._buffers[session_id]
 
-    # ------------------------------------------------------------------
-    # Predict 1 window
-    # ------------------------------------------------------------------
+    def drop_buffer(self, session_id: int) -> None:
+        self._buffers.pop(session_id, None)
 
-    async def predict_window(
-        self,
-        window: SensorWindow,
-    ) -> tuple[WindowPrediction, float]:
-        """
-        Nhận SensorWindow từ router, trả về (WindowPrediction, latency_ms).
+    def lock(self, session_id: int) -> asyncio.Lock:
+        return self._locks.setdefault(session_id, asyncio.Lock())
 
-        Quy trình:
-            SensorWindow.to_numpy() → (100, 4) raw ADC
-            → InferenceEngine.predict()
-            → PredictionResult
-            → WindowPrediction (Pydantic schema)
+    # -------- dự đoán -----------------------------------------------------
+    def min_samples(self) -> int:
+        return _get_engine().min_samples
 
-        Raises:
-            RuntimeError : model chưa load được
-            ValueError   : window data có vấn đề
-        """
+    def live_due(self, buf: SessionBuffer) -> bool:
+        """Đã đến lúc gửi ước lượng tạm thời chưa (False nếu mô hình chưa sẵn sàng)."""
+        try:
+            return buf.due_for_update(settings.LIVE_UPDATE_SEC * settings.SENSOR_SAMPLE_RATE_HZ,
+                                      self.min_samples())
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def predict_array(self, samples_mv: np.ndarray):
         engine = _get_engine()
-
-        raw_adc = window.to_numpy()   # (100, 4) float32
-
         t0 = time.perf_counter()
-        result = engine.predict(raw_adc, window_id=window.window_id)
-        latency_ms = (time.perf_counter() - t0) * 1000
+        res = await asyncio.to_thread(engine.predict_session, samples_mv)
+        log.info("predict_session: %d mẫu → %s p=%.3f (%.0f ms)", len(samples_mv), res.label,
+                 res.prob_parkinson, (time.perf_counter() - t0) * 1000)
+        return res
 
-        prediction = WindowPrediction(
-            window_id     = window.window_id,
-            label         = result.label,
-            label_index   = result.label_index,
-            confidence    = result.confidence,
-            is_uncertain  = result.is_uncertain,
-            probabilities = result.probabilities,
+    async def live_update(self, buf: SessionBuffer) -> Optional[WindowPrediction]:
+        """Ước lượng tạm thời nếu đã đến lúc cập nhật; None nếu chưa."""
+        every = settings.LIVE_UPDATE_SEC * settings.SENSOR_SAMPLE_RATE_HZ
+        if not buf.due_for_update(every, self.min_samples()):
+            return None
+        r = await self.predict_array(buf.to_numpy())
+        buf.mark_updated()
+        p = r.prob_parkinson
+        is_pd = p >= r.threshold
+        band = r.in_uncertain_band
+        return WindowPrediction(
+            window_id=buf.updates - 1,
+            label="Uncertain" if band else "Parkinson" if is_pd else "Normal",
+            label_index=-1 if band else 1 if is_pd else 0,
+            confidence=r.confidence, is_uncertain=band or not r.sufficient_data,
+            probabilities={"Normal": round(1 - p, 4), "Parkinson": p},
+            duration_sec=r.duration_sec, n_strides=r.n_strides,
         )
 
-        log.info(
-            "Predict session=%d window=%d → %s (conf=%.3f, uncertain=%s, %.1fms)",
-            window.session_id,
-            window.window_id,
-            result.label,
-            result.confidence,
-            result.is_uncertain,
-            latency_ms,
-        )
+    async def diagnose(self, samples_mv: np.ndarray) -> SessionDiagnosis:
+        if len(samples_mv) < self.min_samples():
+            return insufficient_diagnosis(len(samples_mv), "phiên quá ngắn")
+        return _to_diagnosis(await self.predict_array(samples_mv))
 
-        return prediction, latency_ms
-
-    # ------------------------------------------------------------------
-    # Predict batch (cuối session)
-    # ------------------------------------------------------------------
-
-    def predict_batch(
-        self,
-        windows: list[SensorWindow],
-    ) -> list[WindowPrediction]:
-        """
-        Predict nhiều window một lúc — hiệu quả hơn gọi predict_window() nhiều lần.
-        Dùng khi client gửi toàn bộ data sau khi bệnh nhân đi xong.
-        """
-        if not windows:
-            return []
-
-        engine = _get_engine()
-
-        # Stack tất cả window thành (N, 100, 4)
-        raw_batch = np.stack(
-            [w.to_numpy() for w in windows],
-            axis=0,
-        )
-
-        t0 = time.perf_counter()
-        results = engine.predict_batch(raw_batch)
-        latency_ms = (time.perf_counter() - t0) * 1000
-
-        log.info(
-            "Batch predict: %d windows → %.1fms (%.2fms/window)",
-            len(windows), latency_ms, latency_ms / len(windows),
-        )
-
-        predictions = [
-            WindowPrediction(
-                window_id     = r.window_id if r.window_id is not None else i,
-                label         = r.label,
-                label_index   = r.label_index,
-                confidence    = r.confidence,
-                is_uncertain  = r.is_uncertain,
-                probabilities = r.probabilities,
-            )
-            for i, r in enumerate(results)
-        ]
-
-        return predictions
-
-    # ------------------------------------------------------------------
-    # Aggregate session → diagnosis
-    # ------------------------------------------------------------------
-
-    def finalize_session(
-        self,
-        session_id: int,
-        predictions: list[WindowPrediction],
-    ) -> SessionDiagnosis:
-        """
-        Tổng hợp tất cả WindowPrediction của 1 session thành 1 chẩn đoán.
-
-        Gọi sau khi bệnh nhân đi xong (session ended).
-        Kết quả này được lưu vào PostgreSQL và hiển thị cho bác sĩ.
-
-        Chiến lược: majority vote trên các window không uncertain.
-        """
-        engine = _get_engine()
-
-        # Chuyển WindowPrediction → PredictionResult để dùng aggregate_session()
-        from inference import PredictionResult
-
-        results = [
-            PredictionResult(
-                label         = p.label,
-                label_index   = p.label_index,
-                confidence    = p.confidence,
-                probabilities = p.probabilities,
-                is_uncertain  = p.is_uncertain,
-                window_id     = p.window_id,
-            )
-            for p in predictions
-        ]
-
-        agg = engine.aggregate_session(
-            results,
-            min_confident_ratio=settings.MIN_CONFIDENT_RATIO,
-        )
-
-        log.info(
-            "Session %d finalized → %s (conf=%.3f, %d/%d windows confident)",
-            session_id,
-            agg.get("diagnosis"),
-            agg.get("confidence_mean", 0),
-            agg.get("confident_windows", 0),
-            agg.get("total_windows", 0),
-        )
-
-        # Map dict từ aggregate_session() → Pydantic SessionDiagnosis
-        if not agg.get("sufficient_data", False):
-            return SessionDiagnosis(
-                diagnosis        = agg.get("diagnosis", "Insufficient data"),
-                label_index      = -1,
-                confidence_mean  = 0.0,
-                vote_distribution = {},
-                total_windows    = agg.get("total_windows", len(predictions)),
-                confident_windows = 0,
-                confident_ratio  = agg.get("confident_ratio", 0.0),
-                sufficient_data  = False,
-            )
-
-        return SessionDiagnosis(
-            diagnosis        = agg["diagnosis"],
-            label_index      = agg["label_index"],
-            confidence_mean  = agg["confidence_mean"],
-            vote_distribution = agg["vote_distribution"],
-            total_windows    = agg["total_windows"],
-            confident_windows = agg["confident_windows"],
-            confident_ratio  = agg["confident_ratio"],
-            sufficient_data  = True,
-        )
-
-    # ------------------------------------------------------------------
-    # Tích lũy sample từ WebSocket → window khi đủ 100 samples
-    # ------------------------------------------------------------------
-
-    def create_window_accumulator(self, session_id: int) -> "WindowAccumulator":
-        """
-        Factory method tạo accumulator cho 1 session WebSocket.
-        Router WebSocket gọi hàm này khi connection mở.
-
-        Dùng:
-            acc = ml_service.create_window_accumulator(session_id)
-            # mỗi sample BLE đến:
-            window = acc.add_sample(s1, s2, s3, s4, timestamp)
-            if window is not None:
-                prediction, _ = ml_service.predict_window(window)
-        """
-        return WindowAccumulator(
-            session_id  = session_id,
-            buffer_size = settings.WS_BUFFER_SIZE,
-        )
-
-    # ------------------------------------------------------------------
-    # Model info
-    # ------------------------------------------------------------------
-
+    # -------- thông tin ---------------------------------------------------
     @property
     def model_info(self) -> dict:
-        """Trả về thông tin model — dùng cho GET /model/info."""
         try:
             return _get_engine().model_info
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return {"status": "unavailable", "error": str(e)}
 
     def is_ready(self) -> bool:
-        """Kiểm tra model có sẵn sàng predict không — dùng cho GET /health."""
         try:
             _get_engine()
             return True
-        except Exception:
+        except Exception:  # noqa: BLE001
             return False
 
-
-# ---------------------------------------------------------------------------
-# WindowAccumulator — tích lũy sample BLE thành window
-# ---------------------------------------------------------------------------
-
-class WindowAccumulator:
-    """
-    Nhận từng ADC sample (50Hz) từ WebSocket, tích lũy thành window 100 samples.
-    Mỗi khi đủ buffer_size samples → yield SensorWindow → reset (sliding).
-
-    Overlap: giữ lại 50 sample cuối sau mỗi window (50% overlap, stride=50).
-    Khớp với cách train: STRIDE=50 trong preprocess.py.
-    """
-
-    def __init__(self, session_id: int, buffer_size: int = 100):
-        self.session_id  = session_id
-        self.buffer_size = buffer_size
-        self.stride      = buffer_size // 2   # 50% overlap
-
-        self._s1: list[float] = []
-        self._s2: list[float] = []
-        self._s3: list[float] = []
-        self._s4: list[float] = []
-        self._timestamps: list = []
-        self._window_count = 0
-
-    def add_sample(
-        self,
-        s1: float, s2: float, s3: float, s4: float,
-        timestamp,
-    ) -> Optional[SensorWindow]:
-        """
-        Thêm 1 sample. Trả về SensorWindow khi đủ buffer_size samples,
-        None nếu chưa đủ.
-        """
-        self._s1.append(s1)
-        self._s2.append(s2)
-        self._s3.append(s3)
-        self._s4.append(s4)
-        self._timestamps.append(timestamp)
-
-        if len(self._s1) >= self.buffer_size:
-            window = SensorWindow(
-                session_id = self.session_id,
-                window_id  = self._window_count,
-                timestamp  = self._timestamps[-1],
-                s1         = list(self._s1[-self.buffer_size:]),
-                s2         = list(self._s2[-self.buffer_size:]),
-                s3         = list(self._s3[-self.buffer_size:]),
-                s4         = list(self._s4[-self.buffer_size:]),
-            )
-            self._window_count += 1
-
-            # Giữ lại stride cuối (50 sample) — sliding window overlap
-            self._s1         = self._s1[-self.stride:]
-            self._s2         = self._s2[-self.stride:]
-            self._s3         = self._s3[-self.stride:]
-            self._s4         = self._s4[-self.stride:]
-            self._timestamps = self._timestamps[-self.stride:]
-
-            return window
-
-        return None
-
-    def flush(self) -> Optional[SensorWindow]:
-        """
-        Tạo window từ những sample còn lại khi session kết thúc.
-        Padding bằng 0 nếu chưa đủ buffer_size.
-        Trả về None nếu buffer trống.
-        """
-        if len(self._s1) == 0:
-            return None
-
-        # Pad bằng 0 tới buffer_size
-        deficit = self.buffer_size - len(self._s1)
-        s1 = self._s1 + [0.0] * deficit
-        s2 = self._s2 + [0.0] * deficit
-        s3 = self._s3 + [0.0] * deficit
-        s4 = self._s4 + [0.0] * deficit
-        ts = self._timestamps[-1] if self._timestamps else __import__('datetime').datetime.now()
-
-        return SensorWindow(
-            session_id = self.session_id,
-            window_id  = self._window_count,
-            timestamp  = ts,
-            s1=s1, s2=s2, s3=s3, s4=s4,
-        )
-
-    @property
-    def sample_count(self) -> int:
-        return len(self._s1)
-
-    @property
-    def window_count(self) -> int:
-        return self._window_count
-
-
-# ---------------------------------------------------------------------------
-# Singleton — import và dùng trực tiếp trong routers
-# ---------------------------------------------------------------------------
 
 ml_service = MLService()

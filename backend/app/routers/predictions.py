@@ -1,7 +1,7 @@
 """
 predictions.py — Router ML Inference
 ======================================
-POST /api/v1/predict          ← nhận 1 window → predict ngay → lưu DB
+POST /api/v1/predict          ← nhận 1 đoạn tín hiệu (≥ 20 s) → dự đoán → lưu DB
 GET  /api/v1/model/info       ← thông tin model đang chạy
 """
 
@@ -12,6 +12,7 @@ from app.models.schemas import (
     PredictionRequest,
     PredictionResponse,
     ModelInfo,
+    WindowPrediction,
     ErrorResponse,
 )
 from app.services.db_service import (
@@ -39,57 +40,47 @@ async def predict_window(
     db:   Session = Depends(get_db),
 ):
     """
-    Nhận 1 SensorWindow (100 timestep × 4 sensor) từ frontend,
-    chạy LSTM inference, lưu kết quả vào PostgreSQL.
-
-    Frontend gọi endpoint này sau mỗi 2 giây (mỗi window).
-    Kết quả hiển thị real-time trên SensorChart.
+    Dự đoán trên MỘT ĐOẠN tín hiệu liên tục (mV, 50 Hz) — cần ≥ ~20 s.
+    Mô hình v2 cho kết quả mức phiên nên đoạn càng dài càng tin cậy (khuyến nghị ≥ 60 s).
+    Kết quả được lưu như một lần cập nhật của phiên.
     """
-    # Kiểm tra model sẵn sàng
     if not ml_service.is_ready():
-        raise HTTPException(
-            status_code=503,
-            detail="ML model chưa sẵn sàng. Kiểm tra logs để biết thêm.",
-        )
+        raise HTTPException(status_code=503, detail="ML model chưa sẵn sàng. Kiểm tra logs để biết thêm.")
 
-    # Kiểm tra session tồn tại và đang active
     session = get_session_by_id(db, body.session_id)
     if not session:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Không tìm thấy session id={body.session_id}",
-        )
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session id={body.session_id}")
     if session.status != "active":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Session id={body.session_id} đã kết thúc",
-        )
-
-    # Kiểm tra window_id khớp session_id
+        raise HTTPException(status_code=400, detail=f"Session id={body.session_id} đã kết thúc")
     if body.window.session_id != body.session_id:
-        raise HTTPException(
-            status_code=400,
-            detail="session_id trong body và window không khớp",
-        )
+        raise HTTPException(status_code=400, detail="session_id trong body và window không khớp")
 
-    # Predict
-    prediction, latency_ms = await ml_service.predict_window(body.window)
+    x = body.window.to_numpy()
+    need = ml_service.min_samples()
+    if len(x) < need:
+        raise HTTPException(status_code=400,
+                            detail=f"Cần ít nhất {need} mẫu ({need / 50:.0f} s), nhận {len(x)}")
 
-    # Lưu vào PostgreSQL
+    r = await ml_service.predict_array(x)
+    is_pd = r.prob_parkinson >= r.threshold
+    band = r.in_uncertain_band
+    prediction = WindowPrediction(
+        window_id=body.window.window_id, label="Uncertain" if band else "Parkinson" if is_pd else "Normal",
+        label_index=-1 if band else 1 if is_pd else 0, confidence=r.confidence,
+        is_uncertain=band or not r.sufficient_data,
+        probabilities={"Normal": round(1 - r.prob_parkinson, 4), "Parkinson": r.prob_parkinson},
+        duration_sec=r.duration_sec, n_strides=r.n_strides,
+    )
+
     saved = False
     try:
         save_prediction(db, session_id=body.session_id, pred=prediction)
         saved = True
-    except Exception as e:
-        # Không crash nếu DB write lỗi — prediction vẫn trả về cho frontend
+    except Exception as e:  # noqa: BLE001
         import logging
         logging.getLogger(__name__).error("Lỗi lưu prediction vào DB: %s", e)
 
-    return PredictionResponse(
-        session_id        = body.session_id,
-        window_prediction = prediction,
-        saved_to_db       = saved,
-    )
+    return PredictionResponse(session_id=body.session_id, window_prediction=prediction, saved_to_db=saved)
 
 
 @router.get(
@@ -99,7 +90,7 @@ async def predict_window(
 )
 def get_model_info():
     """
-    Trả về metadata của LSTM model: accuracy, AUC, số parameters, threshold.
+    Metadata mô hình v2: AUC / accuracy / balanced accuracy trên tập TEST giữ riêng, ngưỡng quyết định.
     Dùng để hiển thị trong dashboard của bác sĩ.
     """
     info = ml_service.model_info

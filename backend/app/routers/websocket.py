@@ -1,21 +1,24 @@
 """
-websocket.py — WebSocket Real-time Streaming
-==============================================
+websocket.py — Truyền dữ liệu thời gian thực
+=============================================
 WS /api/v1/ws/session/{session_id}
 
-Flow:
-  1. Frontend kết nối WebSocket khi bắt đầu đo
-  2. Mỗi BLE sample (50Hz) → frontend gửi JSON qua WS
-  3. Backend tích lũy đủ 100 samples → predict → gửi kết quả lại
-  4. Frontend nhận window_result → cập nhật chart real-time
-  5. Frontend gửi session_end → backend flush + tổng hợp diagnosis
+Luồng:
+  1. Frontend mở WebSocket khi bắt đầu đo, gửi từng mẫu BLE (50 Hz, mV).
+  2. Backend lưu mẫu vào bộ đệm của phiên + ghi InfluxDB theo lô 2 s.
+  3. Mỗi LIVE_UPDATE_SEC giây (khi đã đủ dữ liệu tối thiểu) chạy mô hình trên TOÀN BỘ
+     tín hiệu đã nhận → gửi window_result (ước lượng tạm thời).
+  4. Frontend gửi session_end → backend chẩn đoán cả phiên (finalize_session, idempotent)
+     → gửi diagnosis → đóng.
+  Nếu WebSocket rớt giữa chừng, bộ đệm vẫn được giữ; PATCH /sessions/{id}/end sẽ
+  chẩn đoán từ bộ đệm đó (hoặc từ InfluxDB nếu backend đã khởi động lại).
 
-Message format:
-  Incoming: {"type": "sensor_sample", "payload": {s1, s2, s3, s4, ts}}
-           {"type": "session_end",    "payload": {}}
-  Outgoing: {"type": "window_result", "payload": WindowPrediction}
-            {"type": "diagnosis",     "payload": SessionDiagnosis}
-            {"type": "error",         "payload": {"message": "..."}}
+Message:
+  Vào : {"type": "sensor_sample", "payload": {s1, s2, s3, s4, ts}}
+        {"type": "session_end",   "payload": {}}
+  Ra  : {"type": "window_result", "payload": WindowPrediction}
+        {"type": "diagnosis",     "payload": SessionDiagnosis}
+        {"type": "error",         "payload": {"message": "..."}}
 """
 
 import asyncio
@@ -23,69 +26,44 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
-from app.models.schemas import (
-    SensorReading,
-    WSMessageType,
-)
-from app.services.db_service import (
-    get_db,
-    get_session_by_id,
-    get_influx,
-    save_prediction,
-    InfluxDBService,
-    get_predictions_by_session,
-)
-from app.services.ml_service import ml_service, WindowAccumulator
+from app.config import settings
+from app.models.schemas import SensorReading, WSMessageType
+from app.services.db_service import get_db, get_influx, get_session_by_id, save_prediction
+from app.services.ml_service import ml_service
+from app.services.session_service import finalize_session
 
 log = logging.getLogger(__name__)
-
 router = APIRouter(tags=["websocket"])
 
+INFLUX_BATCH = 100      # 2 s @ 50 Hz
 
-# ---------------------------------------------------------------------------
-# Connection Manager — theo dõi active WebSocket connections
-# ---------------------------------------------------------------------------
 
 class ConnectionManager:
-    """
-    Quản lý tất cả WebSocket connections đang mở.
-    Đảm bảo không có 2 connection cho cùng 1 session.
-    """
+    """Mỗi phiên chỉ có 1 WebSocket."""
 
     def __init__(self):
-        # session_id → WebSocket
         self._active: dict[int, WebSocket] = {}
 
     async def connect(self, session_id: int, ws: WebSocket) -> bool:
-        """
-        Chấp nhận kết nối mới. Trả về False nếu session đã có connection.
-        """
         if session_id in self._active:
             await ws.close(code=1008, reason=f"Session {session_id} đang có kết nối khác")
             return False
+        if len(self._active) >= settings.WS_MAX_CONNECTIONS:
+            await ws.close(code=1013, reason="Quá nhiều kết nối")
+            return False
         await ws.accept()
         self._active[session_id] = ws
-        log.info("WS connected: session=%d (total=%d)", session_id, len(self._active))
         return True
 
     def disconnect(self, session_id: int) -> None:
         self._active.pop(session_id, None)
-        log.info("WS disconnected: session=%d (total=%d)", session_id, len(self._active))
-
-    @property
-    def active_count(self) -> int:
-        return len(self._active)
 
 
 manager = ConnectionManager()
 
-
-# ---------------------------------------------------------------------------
-# Helper: gửi JSON message
-# ---------------------------------------------------------------------------
 
 async def _send(ws: WebSocket, msg_type: str, payload: dict) -> None:
     await ws.send_text(json.dumps({"type": msg_type, "payload": payload}))
@@ -95,153 +73,123 @@ async def _send_error(ws: WebSocket, message: str) -> None:
     await _send(ws, WSMessageType.ERROR, {"message": message})
 
 
-# ---------------------------------------------------------------------------
-# WebSocket endpoint
-# ---------------------------------------------------------------------------
+class InfluxBatcher:
+    """Gom mẫu và ghi InfluxDB theo lô; flush() ghi nốt phần lẻ khi kết thúc."""
+
+    def __init__(self, session_id: int):
+        self.session_id = session_id
+        self.batch_id = 0
+        self.vals: list[tuple] = []
+        self.last_ts = None
+        try:
+            self.influx = get_influx()
+        except RuntimeError as e:
+            log.warning("InfluxDB không sẵn sàng: %s", e)
+            self.influx = None
+
+    def add(self, r: SensorReading, ts: datetime) -> None:
+        self.vals.append((r.s1, r.s2, r.s3, r.s4)); self.last_ts = ts
+        if len(self.vals) >= INFLUX_BATCH:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self.vals or self.influx is None:
+            self.vals = []
+            return
+        s1, s2, s3, s4 = (list(c) for c in zip(*self.vals))
+        try:
+            self.influx.write_sensor_window(session_id=self.session_id, window_id=self.batch_id,
+                                            timestamp=self.last_ts, s1_values=s1, s2_values=s2,
+                                            s3_values=s3, s4_values=s4)
+        except Exception as e:  # noqa: BLE001
+            log.warning("InfluxDB write error: %s", e)
+        self.batch_id += 1
+        self.vals = []
+
 
 @router.websocket("/ws/session/{session_id}")
-async def websocket_session(
-    session_id: int,
-    ws:         WebSocket,
-    db:         Session          = Depends(get_db),
-    influx:     InfluxDBService  = Depends(get_influx),
-):
-    """
-    WebSocket handler cho 1 phiên đo.
-
-    Vòng lặp chính:
-        receive JSON → parse → add_sample → (nếu đủ window) predict → send result
-    """
-    # Xác nhận session tồn tại và đang active
+async def websocket_session(session_id: int, ws: WebSocket, db: Session = Depends(get_db)):
     session = get_session_by_id(db, session_id)
     if not session or session.status != "active":
         await ws.accept()
         await _send_error(ws, f"Session {session_id} không hợp lệ hoặc đã kết thúc")
         await ws.close()
         return
-
-    # Kết nối
-    connected = await manager.connect(session_id, ws)
-    if not connected:
+    if not await manager.connect(session_id, ws):
         return
 
-    # Tạo accumulator cho session này
-    accumulator: WindowAccumulator = ml_service.create_window_accumulator(session_id)
+    buf = ml_service.get_buffer(session_id)
+    influx = InfluxBatcher(session_id)
+    live_task: asyncio.Task | None = None
 
-    # Buffer window để ghi InfluxDB batch (tránh ghi từng sample)
-    influx_s1, influx_s2, influx_s3, influx_s4 = [], [], [], []
-    last_influx_ts = datetime.now(timezone.utc)
-    INFLUX_BATCH = 100   # ghi InfluxDB mỗi 100 samples = mỗi 2 giây
+    async def run_live_update():
+        try:
+            pred = await ml_service.live_update(buf)
+            if pred is None:
+                return
+            try:
+                save_prediction(db, session_id, pred)
+            except Exception as e:  # noqa: BLE001
+                log.warning("DB save prediction error: %s", e)
+            await _send(ws, WSMessageType.WINDOW_RESULT, pred.model_dump())
+        except Exception as e:  # noqa: BLE001
+            log.warning("Live update lỗi (session %d): %s", session_id, e)
 
     try:
         while True:
-            # Nhận message từ frontend
             try:
                 raw = await asyncio.wait_for(ws.receive_text(), timeout=30.0)
             except asyncio.TimeoutError:
-                await _send_error(ws, "Timeout — không nhận được data trong 30 giây")
+                await _send_error(ws, "Timeout — không nhận được dữ liệu trong 30 giây")
                 break
-
             try:
                 msg = json.loads(raw)
-                msg_type = msg.get("type", "")
-                payload  = msg.get("payload", {})
+                msg_type, payload = msg.get("type", ""), msg.get("payload", {})
             except (json.JSONDecodeError, AttributeError):
                 await _send_error(ws, "Định dạng message không hợp lệ — cần JSON")
                 continue
 
-            # ── Session end ──────────────────────────────────────────────
-            if msg_type == WSMessageType.SESSION_END:
-                # Flush buffer còn lại
-                leftover = accumulator.flush()
-                if leftover:
-                    pred, _ = await ml_service.predict_window(leftover)
-                    try:
-                        save_prediction(db, session_id, pred)
-                    except Exception:
-                        pass
-                    await _send(ws, WSMessageType.WINDOW_RESULT, pred.model_dump())
-
-                # Tổng hợp chẩn đoán
-                pred_rows = get_predictions_by_session(db, session_id)
-
-                from app.models.schemas import WindowPrediction
-                predictions = [
-                    WindowPrediction(
-                        window_id=r.window_id, label=r.label,
-                        label_index=r.label_index, confidence=r.confidence,
-                        is_uncertain=r.is_uncertain,
-                        probabilities={"Normal": r.prob_normal,
-                                       "Parkinson": r.prob_parkinson},
-                    )
-                    for r in pred_rows
-                ]
-                diagnosis = ml_service.finalize_session(session_id, predictions)
-                await _send(ws, WSMessageType.DIAGNOSIS, diagnosis.model_dump())
-                break
-
-            # ── Sensor sample ─────────────────────────────────────────────
-            elif msg_type == WSMessageType.SENSOR_SAMPLE:
+            if msg_type == WSMessageType.SENSOR_SAMPLE:
                 try:
-                    reading = SensorReading(**payload)
-                except Exception as e:
+                    r = SensorReading(**payload)
+                except Exception as e:  # noqa: BLE001
                     await _send_error(ws, f"Sensor data không hợp lệ: {e}")
                     continue
+                buf.add(r.s1, r.s2, r.s3, r.s4)
+                influx.add(r, datetime.fromtimestamp(r.ts / 1000.0, tz=timezone.utc))
+                # chỉ chạy 1 lần cập nhật tại một thời điểm, không chặn việc nhận mẫu
+                if (live_task is None or live_task.done()) and ml_service.live_due(buf):
+                    live_task = asyncio.create_task(run_live_update())
 
-                ts = datetime.fromtimestamp(reading.ts / 1000.0, tz=timezone.utc)
-
-                # Tích lũy cho InfluxDB
-                influx_s1.append(reading.s1)
-                influx_s2.append(reading.s2)
-                influx_s3.append(reading.s3)
-                influx_s4.append(reading.s4)
-
-                # Ghi InfluxDB theo batch
-                if len(influx_s1) >= INFLUX_BATCH:
-                    try:
-                        influx.write_sensor_window(
-                            session_id = session_id,
-                            window_id  = accumulator.window_count,
-                            timestamp  = ts,
-                            s1_values  = influx_s1,
-                            s2_values  = influx_s2,
-                            s3_values  = influx_s3,
-                            s4_values  = influx_s4,
-                        )
-                    except Exception as e:
-                        log.warning("InfluxDB write error: %s", e)
-                    influx_s1.clear(); influx_s2.clear()
-                    influx_s3.clear(); influx_s4.clear()
-                    last_influx_ts = ts
-
-                # Tích lũy cho ML window
-                window = accumulator.add_sample(
-                    reading.s1, reading.s2, reading.s3, reading.s4, ts
-                )
-
-                if window is not None:
-                    pred, latency_ms = await ml_service.predict_window(window)
-                    try:
-                        save_prediction(db, session_id, pred)
-                    except Exception as e:
-                        log.warning("DB save prediction error: %s", e)
-
-                    await _send(ws, WSMessageType.WINDOW_RESULT, pred.model_dump())
+            elif msg_type == WSMessageType.SESSION_END:
+                influx.flush()
+                if live_task is not None:
+                    await asyncio.gather(live_task, return_exceptions=True)
+                try:
+                    diagnosis = await finalize_session(db, session_id)
+                    await _send(ws, WSMessageType.DIAGNOSIS, diagnosis.model_dump())
+                except Exception as e:  # noqa: BLE001
+                    await _send_error(ws, f"Không chẩn đoán được: {e}")
+                break
 
             else:
                 await _send_error(ws, f"Loại message không hỗ trợ: '{msg_type}'")
 
     except WebSocketDisconnect:
         log.info("WS client disconnected: session=%d", session_id)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         log.error("WS unexpected error session=%d: %s", session_id, e)
         try:
             await _send_error(ws, f"Lỗi server: {e}")
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
     finally:
+        influx.flush()
+        if live_task is not None and not live_task.done():
+            live_task.cancel()
         manager.disconnect(session_id)
-        log.info(
-            "WS session=%d done — %d windows, %d samples in buffer",
-            session_id, accumulator.window_count, accumulator.sample_count,
-        )
+        log.info("WS session=%d đóng — %d mẫu trong bộ đệm", session_id, buf.n)
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001
+            pass

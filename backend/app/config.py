@@ -68,26 +68,16 @@ class Settings(BaseSettings):
     # ML Model
     # ------------------------------------------------------------------
     MODEL_PATH: Path = Field(
-        default=Path("ml/models/lstm_v1.h5"),
-        description="Đường dẫn tới file model .h5 đã train",
-    )
-    CONFIDENCE_THRESHOLD: float = Field(
-        default=0.70,
-        ge=0.0,
-        le=1.0,
-        description="Ngưỡng confidence tối thiểu để accept prediction",
-    )
-    MIN_CONFIDENT_RATIO: float = Field(
-        default=0.50,
-        ge=0.0,
-        le=1.0,
-        description="Tỉ lệ window confident tối thiểu để xuất chẩn đoán",
+        default=Path("ml/models/v2"),
+        description="Thư mục mô hình v2 (gait_nn.keras + gait_features.joblib + config.json), "
+                    "tạo bởi `python ml/src/tune.py final`",
     )
 
     # ------------------------------------------------------------------
     # FastAPI / CORS
     # ------------------------------------------------------------------
-    CORS_ORIGINS: list[str] = Field(
+    # Union với str: chuỗi "a,b" không phải JSON → pydantic-settings giữ nguyên chuỗi, parse_cors tách
+    CORS_ORIGINS: list[str] | str = Field(
         default=["http://localhost:3000", "http://127.0.0.1:3000"],
         description="Danh sách origin được phép gọi API (Web Bluetooth chạy trên Chrome)",
     )
@@ -99,11 +89,9 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # WebSocket
     # ------------------------------------------------------------------
-    WS_BUFFER_SIZE: int = Field(
-        default=100,
-        ge=10,
-        le=500,
-        description="Số sample tích lũy trước khi tạo window và chạy predict (= WINDOW_SIZE)",
+    LIVE_UPDATE_SEC: int = Field(
+        default=5, ge=1, le=60,
+        description="Chu kỳ (giây) gửi ước lượng tạm thời trong lúc đo",
     )
     WS_MAX_CONNECTIONS: int = Field(
         default=10,
@@ -113,14 +101,6 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # Sensor hardware
     # ------------------------------------------------------------------
-    ADC_ADS1115_MAX: int = Field(
-        default=32767,
-        description="Giá trị ADC tối đa của ADS1115 (16-bit)",
-    )
-    ADC_ESP32_MAX: int = Field(
-        default=4095,
-        description="Giá trị ADC tối đa của ESP32 nội (12-bit)",
-    )
     SENSOR_SAMPLE_RATE_HZ: int = Field(
         default=50,
         description="Tần số lấy mẫu từ firmware (Hz)",
@@ -141,7 +121,7 @@ class Settings(BaseSettings):
             import warnings
             warnings.warn(
                 f"MODEL_PATH '{v}' không tồn tại. "
-                "InferenceEngine sẽ lỗi khi load — chạy train.py trước.",
+                "Mô hình sẽ lỗi khi load — chạy `python ml/src/tune.py final` trước.",
                 stacklevel=2,
             )
         return v
@@ -180,11 +160,6 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return not self.DEBUG
-
-    @property
-    def window_duration_sec(self) -> float:
-        """Thời gian thực của 1 window (giây)."""
-        return self.WS_BUFFER_SIZE / self.SENSOR_SAMPLE_RATE_HZ
 
 
 # ---------------------------------------------------------------------------
@@ -227,10 +202,9 @@ if __name__ == "__main__":
     print(f"INFLUXDB_URL       : {s.INFLUXDB_URL}")
     print(f"INFLUXDB_BUCKET    : {s.INFLUXDB_BUCKET}")
     print(f"MODEL_PATH         : {s.MODEL_PATH}")
-    print(f"CONFIDENCE_THRESH  : {s.CONFIDENCE_THRESHOLD}")
+    print(f"LIVE_UPDATE_SEC    : {s.LIVE_UPDATE_SEC}")
     print(f"CORS_ORIGINS       : {s.CORS_ORIGINS}")
     print(f"DEBUG              : {s.DEBUG}")
-    print(f"window_duration    : {s.window_duration_sec:.1f}s")
     print(f"is_production      : {s.is_production}")
     print(f"influxdb_config    : {s.influxdb_config}")
 

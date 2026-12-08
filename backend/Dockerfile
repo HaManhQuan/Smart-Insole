@@ -18,15 +18,15 @@
 #   │           └── ml_service.py
 #   └── ml/               ← model + src (volume mount read-only)
 #       ├── models/
-#       │   └── lstm_v1.h5
+#       │   └── v2/  (gait_nn.keras, gait_features.joblib, config.json)
 #       └── src/
 #           ├── inference.py
-#           ├── preprocess.py
-#           └── model.py
+#           ├── gait_data.py
+#           └── gait_models.py
 #
 # WORKDIR = /app (không phải /app/backend)
-# Lý do: MODEL_PATH = "ml/models/lstm_v1.h5" trong .env là relative từ /app
-#         → /app/ml/models/lstm_v1.h5 ✅
+# Lý do: MODEL_PATH = "ml/models/v2" trong .env là relative từ /app
+#         → /app/ml/models/v2 ✅
 #
 # PYTHONPATH = /app/backend
 # Lý do: cho phép "from app.config import settings" resolve đúng

@@ -17,6 +17,7 @@ from app.models.schemas import (
     SessionResponse,
     ErrorResponse,
 )
+from app.routers.sessions import session_response
 from app.services.db_service import (
     get_db,
     create_patient,
@@ -90,17 +91,4 @@ def get_patient_sessions(
 
     sessions = list_sessions_by_patient(db, patient_id=patient_id, limit=limit)
 
-    # Thêm duration_sec (computed property không có trong ORM column)
-    results = []
-    for s in sessions:
-        d = {
-            "id":           s.id,
-            "patient_id":   s.patient_id,
-            "status":       s.status,
-            "notes":        s.notes,
-            "started_at":   s.started_at,
-            "ended_at":     s.ended_at,
-            "duration_sec": s.duration_sec,
-        }
-        results.append(SessionResponse(**d))
-    return results
+    return [session_response(s) for s in sessions]

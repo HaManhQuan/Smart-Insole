@@ -20,7 +20,7 @@ from typing import Generator, Optional
 
 # SQLAlchemy
 from sqlalchemy import (
-    Boolean, Column, DateTime, Float, ForeignKey,
+    JSON, Boolean, Column, DateTime, Float, ForeignKey,
     Integer, String, Text, create_engine, text,
 )
 from sqlalchemy.orm import (
@@ -132,6 +132,17 @@ class ReportORM(Base):
     confidence_mean  = Column(Float, nullable=False)
     confident_ratio  = Column(Float, nullable=False)
     total_windows    = Column(Integer, nullable=False)
+    # --- v2: quyết định mức phiên ---
+    prob_parkinson   = Column(Float, nullable=True)
+    prob_nn          = Column(Float, nullable=True)
+    prob_features    = Column(Float, nullable=True)
+    threshold        = Column(Float, nullable=True)
+    uncertain_delta  = Column(Float, nullable=True)
+    duration_sec     = Column(Float, nullable=True)
+    n_strides        = Column(Integer, nullable=True)
+    sufficient_data  = Column(Boolean, nullable=True)
+    vote_json        = Column(JSON, nullable=True)
+    gait_json        = Column(JSON, nullable=True)
     doctor_notes     = Column(Text, nullable=True)
     pdf_path         = Column(String(300), nullable=True)
     created_at       = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -146,7 +157,31 @@ class ReportORM(Base):
 def create_tables() -> None:
     """Tạo tất cả bảng nếu chưa tồn tại. Gọi 1 lần trong main.py startup."""
     Base.metadata.create_all(bind=engine)
+    _migrate_reports_v2()
     log.info("PostgreSQL tables ready")
+
+
+_REPORT_V2_COLUMNS = {
+    "prob_parkinson": "DOUBLE PRECISION", "prob_nn": "DOUBLE PRECISION",
+    "prob_features": "DOUBLE PRECISION", "threshold": "DOUBLE PRECISION", "uncertain_delta": "DOUBLE PRECISION",
+    "duration_sec": "DOUBLE PRECISION", "n_strides": "INTEGER", "sufficient_data": "BOOLEAN",
+    "vote_json": "JSON", "gait_json": "JSON",
+}
+
+
+def _migrate_reports_v2() -> None:
+    """create_all() không thêm cột vào bảng đã có → thêm thủ công (PostgreSQL và SQLite)."""
+    from sqlalchemy import inspect
+
+    existing = {c["name"] for c in inspect(engine).get_columns("reports")}
+    sqlite = engine.dialect.name == "sqlite"
+    with engine.begin() as conn:
+        for col, typ in _REPORT_V2_COLUMNS.items():
+            if col in existing:
+                continue
+            if sqlite:
+                typ = {"DOUBLE PRECISION": "REAL", "JSON": "TEXT"}.get(typ, typ)
+            conn.execute(text(f"ALTER TABLE reports ADD COLUMN {col} {typ}"))
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +349,16 @@ def save_report(
         confidence_mean = diagnosis.confidence_mean,
         confident_ratio = diagnosis.confident_ratio,
         total_windows   = diagnosis.total_windows,
+        prob_parkinson  = diagnosis.prob_parkinson,
+        prob_nn         = diagnosis.prob_nn,
+        prob_features   = diagnosis.prob_features,
+        threshold       = diagnosis.threshold,
+        uncertain_delta = diagnosis.uncertain_delta,
+        duration_sec    = diagnosis.duration_sec,
+        n_strides       = diagnosis.n_strides,
+        sufficient_data = diagnosis.sufficient_data,
+        vote_json       = diagnosis.vote_distribution,
+        gait_json       = diagnosis.gait,
         doctor_notes    = doctor_notes,
         pdf_path        = pdf_path,
     )
@@ -386,7 +431,7 @@ class InfluxDBService:
                 .field("s2", float(s2_values[i]))
                 .field("s3", float(s3_values[i]))
                 .field("s4", float(s4_values[i]))
-                .time(sample_ts, WritePrecision.MICROSECONDS)
+                .time(sample_ts, WritePrecision.US)
             )
             points.append(p)
 
