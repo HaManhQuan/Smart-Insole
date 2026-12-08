@@ -13,7 +13,8 @@
 const LABEL_CONFIG = {
   Normal:    { icon: '✅', color: '#10B981', bg: '#10B98115', text: 'Bình thường' },
   Parkinson: { icon: '⚠️', color: '#F59E0B', bg: '#F59E0B15', text: 'Nghi ngờ Parkinson' },
-  Uncertain: { icon: '❓', color: '#6B7280', bg: '#6B728015', text: 'Chưa xác định' },
+  Uncertain: { icon: '❓', color: '#A78BFA', bg: '#A78BFA15', text: 'Cần đánh giá thêm' },
+  'Insufficient data': { icon: '⏱️', color: '#6B7280', bg: '#6B728015', text: 'Chưa đủ dữ liệu' },
 }
 
 const CLASS_NAMES = ['Normal', 'Parkinson']
@@ -36,7 +37,7 @@ export default function ResultDisplay({ windowResult, diagnosis, isActive }) {
     return (
       <div style={styles.empty}>
         <span style={{ ...styles.emptyIcon, animation: 'spin 2s linear infinite' }}>⚙️</span>
-        <span style={styles.emptyText}>Đang tích lũy dữ liệu… (cần 2 giây)</span>
+        <span style={styles.emptyText}>Đang tích lũy dữ liệu… (ước lượng đầu tiên sau ~30 giây)</span>
         <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
       </div>
     )
@@ -46,7 +47,9 @@ export default function ResultDisplay({ windowResult, diagnosis, isActive }) {
   const cfg     = LABEL_CONFIG[label] ?? LABEL_CONFIG.Uncertain
   const conf    = primary?.confidence_mean ?? primary?.confidence ?? 0
   const isDiag  = !!diagnosis
-  const probs   = primary?.probabilities ?? primary?.vote_distribution
+  // Cả kết quả tạm thời lẫn chẩn đoán cuối đều có xác suất mức phiên
+  const pPd     = primary?.prob_parkinson ?? primary?.probabilities?.Parkinson
+  const probs   = pPd != null ? { Normal: 1 - pPd, Parkinson: pPd } : null
 
   return (
     <div style={styles.wrap}>
@@ -55,7 +58,9 @@ export default function ResultDisplay({ windowResult, diagnosis, isActive }) {
       <div style={styles.modeBadge}>
         {isDiag
           ? '📋 Chẩn đoán tổng hợp'
-          : `🔄 Window #${primary?.window_id ?? 0}`}
+          : `🔄 Ước lượng tạm thời #${(primary?.window_id ?? 0) + 1}` +
+            (primary?.duration_sec ? ` · ${Math.round(primary.duration_sec)} s` : '') +
+            (primary?.n_strides != null ? ` · ${primary.n_strides} bước` : '')}
       </div>
 
       {/* Label lớn */}
@@ -63,8 +68,11 @@ export default function ResultDisplay({ windowResult, diagnosis, isActive }) {
         <span style={styles.labelIcon}>{cfg.icon}</span>
         <div>
           <div style={{ ...styles.labelText, color: cfg.color }}>{cfg.text}</div>
-          {primary?.is_uncertain && (
-            <div style={styles.uncertainNote}>Confidence thấp — cần thêm dữ liệu</div>
+          {label === 'Uncertain' && (
+            <div style={styles.uncertainNote}>Xác suất nằm sát ngưỡng quyết định — nên khám chuyên khoa để đánh giá thêm</div>
+          )}
+          {label !== 'Uncertain' && primary?.is_uncertain && (
+            <div style={styles.uncertainNote}>Chưa đủ dữ liệu (cần ≥ 30 s và ≥ 10 bước) — kết quả chỉ tham khảo</div>
           )}
         </div>
       </div>
@@ -91,14 +99,11 @@ export default function ResultDisplay({ windowResult, diagnosis, isActive }) {
       {probs && (
         <div style={styles.probsWrap}>
           <div style={styles.probsTitle}>
-            {isDiag ? 'Phân bố vote' : 'Xác suất từng class'}
+            Xác suất (mức phiên){primary?.threshold != null && ` · ngưỡng ${(primary.threshold * 100).toFixed(0)}%`}
+            {primary?.uncertain_delta ? ` · vùng chưa chắc ${((primary.threshold - primary.uncertain_delta) * 100).toFixed(0)}–${((primary.threshold + primary.uncertain_delta) * 100).toFixed(0)}%` : ''}
           </div>
           {CLASS_NAMES.map((name) => {
-            const raw = probs[name] ?? 0
-            // vote distribution là số nguyên, probabilities là 0-1 float
-            const pct = isDiag
-              ? (primary.total_windows > 0 ? raw / primary.total_windows : 0)
-              : raw
+            const pct = probs[name] ?? 0
             const c = LABEL_CONFIG[name]
             return (
               <div key={name} style={styles.probRow}>
@@ -112,7 +117,7 @@ export default function ResultDisplay({ windowResult, diagnosis, isActive }) {
                   }} />
                 </div>
                 <span style={{ ...styles.probPct, color: c.color }}>
-                  {isDiag ? `${raw}` : `${(pct * 100).toFixed(0)}%`}
+                  {`${(pct * 100).toFixed(0)}%`}
                 </span>
               </div>
             )
@@ -123,9 +128,9 @@ export default function ResultDisplay({ windowResult, diagnosis, isActive }) {
       {/* Thống kê session nếu là diagnosis */}
       {isDiag && (
         <div style={styles.statsGrid}>
-          <StatBox label="Tổng windows"    value={diagnosis.total_windows} />
-          <StatBox label="Confident"       value={diagnosis.confident_windows} color="#10B981" />
-          <StatBox label="Tỉ lệ"          value={`${(diagnosis.confident_ratio * 100).toFixed(0)}%`} />
+          <StatBox label="Thời gian đo"    value={diagnosis.duration_sec != null ? `${Math.round(diagnosis.duration_sec)} s` : '—'} />
+          <StatBox label="Số bước"         value={diagnosis.n_strides ?? '—'} />
+          <StatBox label="Cửa sổ đồng thuận" value={`${(diagnosis.confident_ratio * 100).toFixed(0)}%`} />
           <StatBox label="Đủ dữ liệu"     value={diagnosis.sufficient_data ? 'Có' : 'Không'}
                    color={diagnosis.sufficient_data ? '#10B981' : '#EF4444'} />
         </div>

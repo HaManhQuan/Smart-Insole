@@ -57,12 +57,14 @@ function useMockBLE({ wsConnection, bufferSize = 200 }) {
     setIsConnected(true)
     intervalRef.current = setInterval(() => {
       const now = Date.now()
-      const t   = now / 1000
+      const ph  = ((now / 1000) % 1.1) / 1.1          // pha bước chân, chu kỳ 1.1 s
+      const bump = (c, w) => Math.max(0, 1 - ((ph - c) / w) ** 2)
+      const mv = (v) => Math.max(0, Math.min(3300, Math.round(v + (Math.random() - 0.5) * 60)))
       const sample = {
-        s1: Math.round(1800 + Math.sin(t * 2.1) * 900 + (Math.random() - 0.5) * 200),
-        s2: Math.round(1200 + Math.sin(t * 1.7 + 1) * 700 + (Math.random() - 0.5) * 150),
-        s3: Math.round(2200 + Math.sin(t * 2.4 + 2) * 600 + (Math.random() - 0.5) * 250),
-        s4: Math.round(3000 + Math.sin(t * 1.3 + 3) * 800 + (Math.random() - 0.5) * 300),
+        s1: mv(2400 * bump(0.38, 0.14)),   // ụ ngón cái
+        s2: mv(2000 * bump(0.50, 0.08)),   // ngón cái
+        s3: mv(1500 * bump(0.34, 0.14)),   // ụ ngón út
+        s4: mv(2800 * bump(0.10, 0.12)),   // gót
         ts: now,
       }
       if (wsRef.current?.isOpen) wsRef.current.sendSample(sample)
@@ -110,6 +112,8 @@ export default function Examination({ patientId: initPatientId, onBack, onFinish
   const [diagnosis,   setDiagnosis]   = useState(null)
   const [statusMsg,   setStatusMsg]   = useState('')
   const [error,       setError]       = useState('')
+  const diagnosisRef  = useRef(null)     // tránh stale closure trong timeout fallback
+  const fallbackTimer = useRef(null)
 
   // Patient search state
   const [searchInput,  setSearchInput]  = useState('')
@@ -162,6 +166,8 @@ export default function Examination({ patientId: initPatientId, onBack, onFinish
       const conn = api.ws.connect(sess.id, {
         onWindowResult: (pred) => setWindowResult(pred),
         onDiagnosis:    (diag) => {
+          diagnosisRef.current = diag
+          clearTimeout(fallbackTimer.current)
           setDiagnosis(diag)
           setStep(STEP.DONE)
           setStatusMsg('')
@@ -184,33 +190,39 @@ export default function Examination({ patientId: initPatientId, onBack, onFinish
   }, [patientId, connect])
 
   // ── Stop measurement ──────────────────────────────────────────────
-  const handleStop = useCallback(async () => {
-    if (!wsConn) return
-    setStep(STEP.FINISHING)
-    setStatusMsg('Đang tổng hợp kết quả…')
-    disconnect()
-    wsConn.endSession()
-
-    // Gọi PATCH /sessions/{id}/end để backend finalize
+  // Một đường kết thúc duy nhất: gửi session_end qua WebSocket và chờ "diagnosis".
+  // Chỉ khi WebSocket đã đóng / không trả lời mới gọi PATCH /end (backend idempotent,
+  // nên dù hai đường cùng chạy cũng không tạo hai báo cáo).
+  const finishViaRest = useCallback(async () => {
+    if (!session || diagnosisRef.current) return
     try {
-      await api.sessions.end(session.id)
-    } catch {}
+      const diag = await api.sessions.end(session.id)
+      diagnosisRef.current = diag
+      setDiagnosis(diag)
+      setStep(STEP.DONE)
+      setStatusMsg('')
+    } catch (err) {
+      setError(`Không lấy được kết quả: ${err.message}`)
+      setStep(STEP.MEASURING)
+      setStatusMsg('')
+    }
+  }, [session])
 
-    // Lấy diagnosis sau khi end
-    setTimeout(async () => {
-      if (session) {
-        try {
-          const diag = await api.sessions.diagnosis(session.id)
-          setDiagnosis(diag)
-          setStep(STEP.DONE)
-          setStatusMsg('')
-        } catch {}
-      }
-    }, 3000)
-  }, [wsConn, disconnect, session])
+  const handleStop = useCallback(() => {
+    if (!session) return
+    setStep(STEP.FINISHING)
+    setStatusMsg('Đang chẩn đoán trên toàn bộ phiên đo…')
+    disconnect()
+    if (wsConn?.isOpen) {
+      wsConn.endSession()
+      fallbackTimer.current = setTimeout(finishViaRest, 20000)
+    } else {
+      finishViaRest()
+    }
+  }, [wsConn, disconnect, session, finishViaRest])
 
   // ── Cleanup khi unmount ───────────────────────────────────────────
-  useEffect(() => () => { wsConn?.close(); disconnect() }, [])
+  useEffect(() => () => { clearTimeout(fallbackTimer.current); wsConn?.close(); disconnect() }, [])
 
   // ── Render ────────────────────────────────────────────────────────
   return (
@@ -364,8 +376,8 @@ function MeasurementBar({ stats, onStop }) {
       <button
         style={s.stopBtn}
         onClick={onStop}
-        disabled={stats.durationSec < 5}
-        title={stats.durationSec < 5 ? 'Cần đo ít nhất 5 giây' : ''}
+        disabled={stats.durationSec < 30}
+        title={stats.durationSec < 30 ? 'Cần đo ít nhất 30 giây (khuyến nghị ≥ 60 giây)' : ''}
       >
         ■ Dừng đo
       </button>
@@ -413,7 +425,7 @@ function GuideCard({ onStart, hasPatient }) {
   const steps = [
     { icon: '👟', text: 'Bệnh nhân mang lót giày và bật nguồn' },
     { icon: '📡', text: 'Nhấn "Kết nối thiết bị" để ghép BLE' },
-    { icon: '🚶', text: 'Bệnh nhân đi bộ bình thường 5–10 phút' },
+    { icon: '🚶', text: 'Bệnh nhân đi bộ bình thường, tốc độ tự chọn, tối thiểu 1–2 phút' },
     { icon: '■',  text: 'Nhấn "Dừng đo" để nhận kết quả' },
   ]
   return (

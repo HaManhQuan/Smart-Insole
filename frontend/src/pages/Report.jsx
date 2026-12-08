@@ -24,7 +24,8 @@ import api from '../services/apiService'
 const DIAG = {
   Normal:    { color: '#10B981', bg: '#10B98118', border: '#10B98140', icon: '✓', label: 'Bình thường',        desc: 'Dáng đi trong giới hạn bình thường.' },
   Parkinson: { color: '#F59E0B', bg: '#F59E0B18', border: '#F59E0B40', icon: '⚠', label: 'Nghi ngờ Parkinson', desc: 'Phát hiện các đặc điểm dáng đi liên quan đến Parkinson. Cần đánh giá lâm sàng thêm.' },
-  Uncertain: { color: '#6B7280', bg: '#6B728018', border: '#6B728040', icon: '?', label: 'Chưa xác định',       desc: 'Dữ liệu không đủ để đưa ra kết luận.' },
+  Uncertain: { color: '#A78BFA', bg: '#A78BFA18', border: '#A78BFA40', icon: '?', label: 'Cần đánh giá thêm',   desc: 'Xác suất nằm sát ngưỡng quyết định, hệ thống không đưa ra kết luận — nên khám chuyên khoa.' },
+  'Insufficient data': { color: '#6B7280', bg: '#6B728018', border: '#6B728040', icon: '…', label: 'Chưa đủ dữ liệu', desc: 'Phiên đo quá ngắn hoặc phát hiện quá ít bước chân (cần ≥ 30 s và ≥ 10 bước).' },
 }
 
 const SENSOR_META = {
@@ -188,9 +189,9 @@ export default function Report({ sessionId, onBack }) {
 
             {/* Stats grid */}
             <div style={s.statsGrid}>
-              <StatCard label="Tổng windows"    value={diagnosis.total_windows} />
-              <StatCard label="Confident"       value={diagnosis.confident_windows} color="#10B981" />
-              <StatCard label="Tỉ lệ confident" value={pct(diagnosis.confident_ratio)} color="#3B82F6" />
+              <StatCard label="P(Parkinson)"    value={diagnosis.prob_parkinson != null ? pct(diagnosis.prob_parkinson) : '—'} color="#F59E0B" />
+              <StatCard label="Ngưỡng"          value={diagnosis.threshold != null ? pct(diagnosis.threshold) : '—'} />
+              <StatCard label="Thời gian / bước" value={`${diagnosis.duration_sec != null ? Math.round(diagnosis.duration_sec) + ' s' : '—'} / ${diagnosis.n_strides ?? '—'}`} color="#3B82F6" />
               <StatCard label="Đủ dữ liệu"      value={diagnosis.sufficient_data ? 'Có' : 'Không'}
                         color={diagnosis.sufficient_data ? '#10B981' : '#EF4444'} />
             </div>
@@ -198,7 +199,7 @@ export default function Report({ sessionId, onBack }) {
             {/* Vote distribution */}
             {diagnosis.vote_distribution && (
               <div style={s.voteSection}>
-                <div style={s.subTitle}>Phân bố vote</div>
+                <div style={s.subTitle}>Phân bố cửa sổ 1 s theo mạng nơ-ron (tham khảo — quyết định dựa trên xác suất mức phiên)</div>
                 <div style={s.voteGrid}>
                   {Object.entries(diagnosis.vote_distribution).map(([name, count]) => {
                     const ratio = diagnosis.total_windows > 0 ? count / diagnosis.total_windows : 0

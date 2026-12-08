@@ -138,7 +138,7 @@ export default function SensorChart({ sensorData, isConnected, height = 280 }) {
       {/* Y-axis hint */}
       {!isEmpty && (
         <div style={styles.hint}>
-          Normalized 0 – 1 &nbsp;·&nbsp; S1,S3,S4: ÷4095 &nbsp;·&nbsp; S2: ÷26400
+          Điện áp FSR 0 – 1 &nbsp;·&nbsp; ÷3300 mV (áp lực tăng → điện áp tăng)
         </div>
       )}
     </div>
@@ -174,7 +174,7 @@ function EmptyState({ isConnected }) {
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
-const SENSOR_MAX = { s1: 4095, s2: 26400, s3: 4095, s4: 4095 }
+const SENSOR_MAX = { s1: 3300, s2: 3300, s3: 3300, s4: 3300 }   // mV (firmware v2)
 function makeDataset(key, data) {
   const color = SENSOR_COLORS[key]
   const lineColor = typeof color === 'object' ? color.line : color
