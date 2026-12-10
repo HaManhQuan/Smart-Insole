@@ -1,0 +1,82 @@
+{
+  "base@5Hz": {
+    "fold_auc_mean": 0.8826100288600288,
+    "fold_auc_std": 0.057799937230030005,
+    "pooled_auc": 0.8785364311680102
+  },
+  "base_left@5Hz": {
+    "fold_auc_mean": 0.8716498316498317,
+    "fold_auc_std": 0.06589688778730629,
+    "pooled_auc": 0.86533902323376
+  },
+  "base_seg@5Hz": {
+    "fold_auc_mean": 0.8815903078403079,
+    "fold_auc_std": 0.05569859306577221,
+    "pooled_auc": 0.8782993519835626
+  },
+  "base_seg_left@5Hz": {
+    "fold_auc_mean": 0.8768055555555556,
+    "fold_auc_std": 0.06948126887010789,
+    "pooled_auc": 0.8709498972656867
+  },
+  "ext@5Hz": {
+    "fold_auc_mean": 0.8738991101491101,
+    "fold_auc_std": 0.054776726224029,
+    "pooled_auc": 0.874427058637585
+  },
+  "ext_left@5Hz": {
+    "fold_auc_mean": 0.8622354497354496,
+    "fold_auc_std": 0.07158187034575293,
+    "pooled_auc": 0.8552236446973289
+  },
+  "ext_seg@5Hz": {
+    "fold_auc_mean": 0.8796151996151995,
+    "fold_auc_std": 0.05315211030558705,
+    "pooled_auc": 0.8780622727991151
+  },
+  "ext_seg_left@5Hz": {
+    "fold_auc_mean": 0.8624458874458875,
+    "fold_auc_std": 0.08032942676778865,
+    "pooled_auc": 0.8556187766714083
+  },
+  "base@8Hz": {
+    "fold_auc_mean": 0.8346308321308321,
+    "fold_auc_std": 0.06426495706505615,
+    "pooled_auc": 0.8242452979295084
+  },
+  "base_left@8Hz": {
+    "fold_auc_mean": 0.8348641173641174,
+    "fold_auc_std": 0.07393417096724607,
+    "pooled_auc": 0.8291449344080922
+  },
+  "base_seg@8Hz": {
+    "fold_auc_mean": 0.8377765752765751,
+    "fold_auc_std": 0.062437052645716834,
+    "pooled_auc": 0.8289078552236449
+  },
+  "base_seg_left@8Hz": {
+    "fold_auc_mean": 0.8441420153920155,
+    "fold_auc_std": 0.06357292460625683,
+    "pooled_auc": 0.8333333333333334
+  },
+  "ext@8Hz": {
+    "fold_auc_mean": 0.8300691438191438,
+    "fold_auc_std": 0.06747945529066392,
+    "pooled_auc": 0.820847162952426
+  },
+  "ext_left@8Hz": {
+    "fold_auc_mean": 0.8292033429533431,
+    "fold_auc_std": 0.07075831001785596,
+    "pooled_auc": 0.8195037142405562
+  },
+  "ext_seg@8Hz": {
+    "fold_auc_mean": 0.8277362914862914,
+    "fold_auc_std": 0.06886712857758079,
+    "pooled_auc": 0.8201359253990833
+  },
+  "ext_seg_left@8Hz": {
+    "fold_auc_mean": 0.8266462241462241,
+    "fold_auc_std": 0.0705171796608372,
+    "pooled_auc": 0.8202939781887152
+  }
+}

@@ -1,0 +1,162 @@
+{
+  "base@2Hz thr=0.1": {
+    "fold_auc_mean": 0.7415897065897066,
+    "fold_auc_std": 0.08435907600814076,
+    "pooled_auc": 0.721827090248143
+  },
+  "base@2Hz thr=0.15": {
+    "fold_auc_mean": 0.7523208273208273,
+    "fold_auc_std": 0.08562687404480934,
+    "pooled_auc": 0.7328117591275486
+  },
+  "base@2Hz thr=0.2": {
+    "fold_auc_mean": 0.7518879268879269,
+    "fold_auc_std": 0.0892640208162106,
+    "pooled_auc": 0.731468310415679
+  },
+  "base@2Hz thr=0.3": {
+    "fold_auc_mean": 0.7639965127465127,
+    "fold_auc_std": 0.08951082765734632,
+    "pooled_auc": 0.7494073020388811
+  },
+  "base@3Hz thr=0.1": {
+    "fold_auc_mean": 0.8159824434824435,
+    "fold_auc_std": 0.07673668737898819,
+    "pooled_auc": 0.8089932037300459
+  },
+  "base@3Hz thr=0.15": {
+    "fold_auc_mean": 0.8198196248196248,
+    "fold_auc_std": 0.07809517442341783,
+    "pooled_auc": 0.8131025762604711
+  },
+  "base@3Hz thr=0.2": {
+    "fold_auc_mean": 0.8399921837421839,
+    "fold_auc_std": 0.07074899548158847,
+    "pooled_auc": 0.8334913861229651
+  },
+  "base@3Hz thr=0.3": {
+    "fold_auc_mean": 0.8151028138528138,
+    "fold_auc_std": 0.06853296714795663,
+    "pooled_auc": 0.8080448869922554
+  },
+  "base@4Hz thr=0.1": {
+    "fold_auc_mean": 0.843189033189033,
+    "fold_auc_std": 0.08071358319072053,
+    "pooled_auc": 0.8277224593014068
+  },
+  "base@4Hz thr=0.15": {
+    "fold_auc_mean": 0.8523358585858585,
+    "fold_auc_std": 0.0720050411482196,
+    "pooled_auc": 0.8388651809704442
+  },
+  "base@4Hz thr=0.2": {
+    "fold_auc_mean": 0.8503787878787877,
+    "fold_auc_std": 0.06544551280062597,
+    "pooled_auc": 0.8506401137980086
+  },
+  "base@4Hz thr=0.3": {
+    "fold_auc_mean": 0.8515097402597402,
+    "fold_auc_std": 0.056844050300484894,
+    "pooled_auc": 0.8488225067172436
+  },
+  "base@5Hz thr=0.1": {
+    "fold_auc_mean": 0.8496873496873497,
+    "fold_auc_std": 0.07817889294433719,
+    "pooled_auc": 0.8349138612296506
+  },
+  "base@5Hz thr=0.15": {
+    "fold_auc_mean": 0.8478890091390092,
+    "fold_auc_std": 0.07188790455549962,
+    "pooled_auc": 0.8340445708866762
+  },
+  "base@5Hz thr=0.2": {
+    "fold_auc_mean": 0.8826100288600288,
+    "fold_auc_std": 0.057799937230030005,
+    "pooled_auc": 0.8785364311680102
+  },
+  "base@5Hz thr=0.3": {
+    "fold_auc_mean": 0.8531174843674844,
+    "fold_auc_std": 0.06922658865859162,
+    "pooled_auc": 0.8476371107950057
+  },
+  "ext@2Hz thr=0.1": {
+    "fold_auc_mean": 0.7441762866762868,
+    "fold_auc_std": 0.10509224601726383,
+    "pooled_auc": 0.728307254623044
+  },
+  "ext@2Hz thr=0.15": {
+    "fold_auc_mean": 0.748752405002405,
+    "fold_auc_std": 0.10114010412801279,
+    "pooled_auc": 0.73202149517939
+  },
+  "ext@2Hz thr=0.2": {
+    "fold_auc_mean": 0.7513462000962001,
+    "fold_auc_std": 0.09698735052672286,
+    "pooled_auc": 0.7361308677098152
+  },
+  "ext@2Hz thr=0.3": {
+    "fold_auc_mean": 0.7594209956709957,
+    "fold_auc_std": 0.09939386137885002,
+    "pooled_auc": 0.755492334439703
+  },
+  "ext@3Hz thr=0.1": {
+    "fold_auc_mean": 0.8089393939393938,
+    "fold_auc_std": 0.08059231905292479,
+    "pooled_auc": 0.8027501185395921
+  },
+  "ext@3Hz thr=0.15": {
+    "fold_auc_mean": 0.8107359307359306,
+    "fold_auc_std": 0.0835417633618911,
+    "pooled_auc": 0.8064643590959383
+  },
+  "ext@3Hz thr=0.2": {
+    "fold_auc_mean": 0.8268500481000481,
+    "fold_auc_std": 0.07806605916303755,
+    "pooled_auc": 0.8203730045835309
+  },
+  "ext@3Hz thr=0.3": {
+    "fold_auc_mean": 0.8055056517556518,
+    "fold_auc_std": 0.07465499970193094,
+    "pooled_auc": 0.7993519835625099
+  },
+  "ext@4Hz thr=0.1": {
+    "fold_auc_mean": 0.8421939634439634,
+    "fold_auc_std": 0.06980261418576997,
+    "pooled_auc": 0.8301722775406987
+  },
+  "ext@4Hz thr=0.15": {
+    "fold_auc_mean": 0.855040885040885,
+    "fold_auc_std": 0.07083358607146381,
+    "pooled_auc": 0.8370475738896791
+  },
+  "ext@4Hz thr=0.2": {
+    "fold_auc_mean": 0.858305675805676,
+    "fold_auc_std": 0.05841447106383104,
+    "pooled_auc": 0.857594436541805
+  },
+  "ext@4Hz thr=0.3": {
+    "fold_auc_mean": 0.8488371813371814,
+    "fold_auc_std": 0.05540280070392717,
+    "pooled_auc": 0.8452663189505295
+  },
+  "ext@5Hz thr=0.1": {
+    "fold_auc_mean": 0.8402417027417026,
+    "fold_auc_std": 0.07834553141050904,
+    "pooled_auc": 0.8300142247510669
+  },
+  "ext@5Hz thr=0.15": {
+    "fold_auc_mean": 0.8423472823472824,
+    "fold_auc_std": 0.07413342810065739,
+    "pooled_auc": 0.8296981191718035
+  },
+  "ext@5Hz thr=0.2": {
+    "fold_auc_mean": 0.8738991101491101,
+    "fold_auc_std": 0.054776726224029,
+    "pooled_auc": 0.874427058637585
+  },
+  "ext@5Hz thr=0.3": {
+    "fold_auc_mean": 0.8486309523809524,
+    "fold_auc_std": 0.07157646733389417,
+    "pooled_auc": 0.8429745535008694
+  }
+}

@@ -1,0 +1,78 @@
+{
+  "channels": [
+    "S1_mt1",
+    "S2_toe",
+    "S3_mt5",
+    "S4_heel"
+  ],
+  "fs": 50,
+  "window": 1000,
+  "cutoff": 8.0,
+  "norm": "p99",
+  "feature_cutoff": 5.0,
+  "feature_thr": 0.2,
+  "feature_set": "base",
+  "nn_models": [
+    "gait_nn_0.keras",
+    "gait_nn_1.keras",
+    "gait_nn_2.keras"
+  ],
+  "feature_names": [
+    "stride_mean",
+    "stride_std",
+    "stride_cv",
+    "stance_mean",
+    "stance_cv",
+    "swing_mean",
+    "swing_cv",
+    "stance_pct",
+    "stance_pct_cv",
+    "cadence",
+    "n_strides_per_min",
+    "heel_peak",
+    "mt1_peak",
+    "mt5_peak",
+    "toe_peak",
+    "fore_heel_ratio",
+    "medial_lateral_ratio",
+    "heel_to_toe_time",
+    "heel_to_toe_cv",
+    "peak_cv_heel",
+    "peak_cv_fore",
+    "mean_S1",
+    "mean_S2",
+    "mean_S3",
+    "mean_S4",
+    "std_S1",
+    "std_S2",
+    "std_S3",
+    "std_S4",
+    "dom_freq",
+    "stride_dfa_proxy"
+  ],
+  "ensemble_weight_nn": 0.65,
+  "threshold": 0.6105176590431604,
+  "uncertain_delta": 0.23,
+  "speed_model": {
+    "features": [
+      "logit_p_insole",
+      "speed_mps"
+    ],
+    "mean": [
+      0.5075293042034685,
+      1.1197099236641224
+    ],
+    "scale": [
+      1.708676654677263,
+      0.2152294883365486
+    ],
+    "coef": [
+      1.5299108280470706,
+      -0.8906749377694284
+    ],
+    "intercept": 0.5207643515245725,
+    "threshold": 0.5,
+    "uncertain_delta": 0.23,
+    "speed_fill": 1.137
+  }
+}

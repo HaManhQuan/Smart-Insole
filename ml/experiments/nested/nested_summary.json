@@ -1,0 +1,97 @@
+{
+  "n_subjects": 165,
+  "auc_pooled": 0.8254181600955794,
+  "auc_ci95": [
+    0.7616151732377539,
+    0.8871209087237203
+  ],
+  "auc_fold_mean": 0.8498078529657477,
+  "auc_fold_std": 0.029023927085368783,
+  "auc_folds": [
+    0.8458646616541353,
+    0.8111111111111111,
+    0.8777777777777778,
+    0.8872180451127819,
+    0.8270676691729323
+  ],
+  "accuracy": 0.7878787878787878,
+  "sensitivity": 0.8817204301075269,
+  "specificity": 0.6666666666666666,
+  "balanced_accuracy": 0.7741935483870968,
+  "auc_nn_only": 0.8269115890083633,
+  "auc_features_only": 0.8098864994026285,
+  "band": {
+    "coverage": 0.6,
+    "n_uncertain": 66,
+    "accuracy_confident": 0.8383838383838383,
+    "sensitivity_confident": 0.9365079365079365,
+    "specificity_confident": 0.6666666666666666
+  },
+  "per_fold": [
+    {
+      "fold": 0,
+      "w": 0.30000000000000004,
+      "thr": 0.4533156808959223,
+      "delta": 0.19,
+      "inner_feat_auc": 0.8631746031746032,
+      "inner_fold_mean_auc": 0.8817460317460318,
+      "minutes": 18.19239559173584
+    },
+    {
+      "fold": 1,
+      "w": 0.30000000000000004,
+      "thr": 0.4679031423831454,
+      "delta": 0.27,
+      "inner_feat_auc": 0.872267316017316,
+      "inner_fold_mean_auc": 0.8782846320346319,
+      "minutes": 21.649882590770723
+    },
+    {
+      "fold": 2,
+      "w": 0.7000000000000001,
+      "thr": 0.5340356760523638,
+      "delta": 0.3,
+      "inner_feat_auc": 0.8242983405483406,
+      "inner_fold_mean_auc": 0.8526857864357865,
+      "minutes": 21.20425885518392
+    },
+    {
+      "fold": 3,
+      "w": 0.2,
+      "thr": 0.6238592593453254,
+      "delta": 0.2,
+      "inner_feat_auc": 0.8458008658008659,
+      "inner_fold_mean_auc": 0.8518145743145743,
+      "minutes": 42.192081757386525
+    },
+    {
+      "fold": 4,
+      "w": 0.1,
+      "thr": 0.42801193843875324,
+      "delta": 0.29,
+      "inner_feat_auc": 0.8334632034632035,
+      "inner_fold_mean_auc": 0.8467460317460318,
+      "minutes": 24.443572056293487
+    }
+  ],
+  "speed": {
+    "auc_pooled": 0.8581242532855435,
+    "accuracy": 0.7636363636363637,
+    "band": {
+      "coverage": 0.48484848484848486,
+      "n_uncertain": 85,
+      "accuracy_confident": 0.9,
+      "n_pd_confident_correct": 49,
+      "n_normal_confident_correct": 23,
+      "sensitivity_confident": 0.98,
+      "specificity_confident": 0.7666666666666667
+    },
+    "deltas": [
+      0.31,
+      0.26,
+      0.24,
+      0.23,
+      0.38
+    ]
+  }
+}
