@@ -114,6 +114,7 @@ def _to_diagnosis(r) -> SessionDiagnosis:
         prob_features=r.prob_features, threshold=r.threshold, uncertain_delta=r.uncertain_delta,
         duration_sec=r.duration_sec,
         n_strides=r.n_strides, gait=r.gait,
+        prob_insole=r.prob_insole, walk_speed_mps=r.walk_speed_mps, decision_method=r.decision_method,
     )
 
 
@@ -163,10 +164,10 @@ class MLService:
         except Exception:  # noqa: BLE001
             return False
 
-    async def predict_array(self, samples_mv: np.ndarray):
+    async def predict_array(self, samples_mv: np.ndarray, walk_speed_mps: Optional[float] = None):
         engine = _get_engine()
         t0 = time.perf_counter()
-        res = await asyncio.to_thread(engine.predict_session, samples_mv)
+        res = await asyncio.to_thread(engine.predict_session, samples_mv, walk_speed_mps=walk_speed_mps)
         log.info("predict_session: %d mẫu → %s p=%.3f (%.0f ms)", len(samples_mv), res.label,
                  res.prob_parkinson, (time.perf_counter() - t0) * 1000)
         return res
@@ -190,10 +191,10 @@ class MLService:
             duration_sec=r.duration_sec, n_strides=r.n_strides,
         )
 
-    async def diagnose(self, samples_mv: np.ndarray) -> SessionDiagnosis:
+    async def diagnose(self, samples_mv: np.ndarray, walk_speed_mps: Optional[float] = None) -> SessionDiagnosis:
         if len(samples_mv) < self.min_samples():
             return insufficient_diagnosis(len(samples_mv), "phiên quá ngắn")
-        return _to_diagnosis(await self.predict_array(samples_mv))
+        return _to_diagnosis(await self.predict_array(samples_mv, walk_speed_mps))
 
     # -------- thông tin ---------------------------------------------------
     @property

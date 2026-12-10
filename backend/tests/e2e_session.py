@@ -3,7 +3,7 @@ e2e_session.py — Kiểm thử end-to-end backend (không cần PostgreSQL / In
 ========================================================================================
 TestClient + SQLite tạm; phát lại bản ghi GaitPDB (người thuộc tập TEST) dưới dạng điện áp
 lót giày (mV) qua WebSocket, kiểm tra: ước lượng tạm thời, chẩn đoán cuối phiên, PATCH /end
-idempotent, GET /diagnosis, danh sách phiên có nhãn, phiên quá ngắn, năm sinh không hợp lệ.
+idempotent, GET /diagnosis, có/không tốc độ đi (decision_method), tốc độ ngoài khoảng, danh sách phiên có nhãn, phiên quá ngắn, năm sinh không hợp lệ.
 
 Chạy từ thư mục gốc project (cần mô hình ở ml/models/v2):
     python backend/tests/e2e_session.py
@@ -32,12 +32,15 @@ import numpy as np  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
-from gait_data import holdout_split, load_recordings  # noqa: E402
+from gait_data import holdout_split, load_recordings, load_speeds  # noqa: E402
 
 recs = load_recordings()
 _, test = holdout_split(recs)
 picks = [r for r in recs if r.subject in set(test) and r.walk == 1]
-cases = [("PD", next(r for r in picks if r.label == 1)), ("CO", next(r for r in picks if r.label == 0))]
+speeds = load_speeds()
+# PD gửi tốc độ đi (bài 10 m) → bộ kết hợp; CO không gửi → quy tắc chỉ lót giày
+cases = [("PD", next(r for r in picks if r.label == 1 and speeds.get(r.subject)), True),
+         ("CO", next(r for r in picks if r.label == 0), False)]
 
 
 def to_mv(r, seconds=90):
@@ -52,14 +55,15 @@ with TestClient(app) as c:
     pat = c.post("/api/v1/patients", json={"full_name": "Test BN", "birth_year": 1950, "gender": "male"}).json()
     bad = c.post("/api/v1/patients", json={"full_name": "Tuong lai", "birth_year": 2100, "gender": "male"})
     print("birth_year 2100 →", bad.status_code); fails += [] if bad.status_code == 422 else ["birth_year"]
-    for name, r in cases:
+    for name, r, with_speed in cases:
         sess = c.post("/api/v1/sessions", json={"patient_id": pat["id"]}).json()
         x = to_mv(r); t0 = time.time(); live = []
         with c.websocket_connect(f"/api/v1/ws/session/{sess['id']}") as ws:
             for i, v in enumerate(x):
                 ws.send_json({"type": "sensor_sample", "payload": {"s1": float(v[0]), "s2": float(v[1]),
                               "s3": float(v[2]), "s4": float(v[3]), "ts": 1.7e12 + i * 20}})
-            ws.send_json({"type": "session_end", "payload": {}})
+            end = {"walk_speed_mps": float(speeds[r.subject])} if with_speed else {}
+            ws.send_json({"type": "session_end", "payload": end})
             while True:
                 m = ws.receive_json()
                 if m["type"] == "window_result":
@@ -71,7 +75,11 @@ with TestClient(app) as c:
         print(f"\n[{name}] {r.file} label={r.label} live={live}")
         print("  diagnosis:", {k: diag.get(k) for k in ("diagnosis", "prob_parkinson", "prob_nn", "prob_features",
                                                          "threshold", "uncertain_delta", "duration_sec", "n_strides",
-                                                         "sufficient_data")})
+                                                         "sufficient_data", "prob_insole", "walk_speed_mps",
+                                                         "decision_method")})
+        want = "insole+speed" if with_speed else "insole"
+        if diag.get("decision_method") != want:
+            fails.append(f"method {name}")
         again = c.patch(f"/api/v1/sessions/{sess['id']}/end", json={})
         ok = again.status_code == 200 and again.json()["diagnosis"] == diag["diagnosis"]
         print("  PATCH /end lần 2:", again.status_code, ok); fails += [] if ok else ["idempotent"]
@@ -81,6 +89,9 @@ with TestClient(app) as c:
         fails += [] if live else ["live"]
     lst = c.get(f"/api/v1/patients/{pat['id']}/sessions").json()
     print("\nsessions:", [(s["id"], s["status"], s["diagnosis"]) for s in lst])
+    s4 = c.post("/api/v1/sessions", json={"patient_id": pat["id"]}).json()
+    fast = c.patch(f"/api/v1/sessions/{s4['id']}/end", json={"walk_speed_mps": 5.0})
+    print("walk_speed 5.0 →", fast.status_code); fails += [] if fast.status_code == 422 else ["speed range"]
     s3 = c.post("/api/v1/sessions", json={"patient_id": pat["id"]}).json()
     short = c.patch(f"/api/v1/sessions/{s3['id']}/end", json={}).json()["diagnosis"]
     print("short session PATCH:", short); fails += [] if short == "Insufficient data" else ["short"]

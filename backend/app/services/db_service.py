@@ -138,6 +138,9 @@ class ReportORM(Base):
     prob_features    = Column(Float, nullable=True)
     threshold        = Column(Float, nullable=True)
     uncertain_delta  = Column(Float, nullable=True)
+    prob_insole      = Column(Float, nullable=True)       # xác suất chỉ từ lót giày
+    walk_speed_mps   = Column(Float, nullable=True)       # tốc độ đi 10 mét (m/s), nếu có
+    decision_method  = Column(String(20), nullable=True)  # "insole" | "insole+speed"
     duration_sec     = Column(Float, nullable=True)
     n_strides        = Column(Integer, nullable=True)
     sufficient_data  = Column(Boolean, nullable=True)
@@ -166,6 +169,7 @@ _REPORT_V2_COLUMNS = {
     "prob_features": "DOUBLE PRECISION", "threshold": "DOUBLE PRECISION", "uncertain_delta": "DOUBLE PRECISION",
     "duration_sec": "DOUBLE PRECISION", "n_strides": "INTEGER", "sufficient_data": "BOOLEAN",
     "vote_json": "JSON", "gait_json": "JSON",
+    "prob_insole": "DOUBLE PRECISION", "walk_speed_mps": "DOUBLE PRECISION", "decision_method": "VARCHAR(20)",
 }
 
 
@@ -354,6 +358,9 @@ def save_report(
         prob_features   = diagnosis.prob_features,
         threshold       = diagnosis.threshold,
         uncertain_delta = diagnosis.uncertain_delta,
+        prob_insole     = diagnosis.prob_insole,
+        walk_speed_mps  = diagnosis.walk_speed_mps,
+        decision_method = diagnosis.decision_method,
         duration_sec    = diagnosis.duration_sec,
         n_strides       = diagnosis.n_strides,
         sufficient_data = diagnosis.sufficient_data,

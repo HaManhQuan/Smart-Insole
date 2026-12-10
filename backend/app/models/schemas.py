@@ -103,9 +103,16 @@ class SessionCreate(BaseModel):
     notes:       Optional[str] = Field(None, max_length=300)
 
 
+WALK_SPEED_MIN, WALK_SPEED_MAX = 0.1, 3.0     # m/s — ngoài khoảng này coi như đo sai
+
+
 class SessionEnd(BaseModel):
-    """Body khi PATCH /sessions/{id}/end — kết thúc phiên."""
+    """Body khi PATCH /sessions/{id}/end (và payload của WebSocket session_end) — kết thúc phiên."""
     notes: Optional[str] = Field(None, max_length=300)
+    walk_speed_mps: Optional[float] = Field(
+        None, ge=WALK_SPEED_MIN, le=WALK_SPEED_MAX, examples=[1.05],
+        description="Tốc độ đi thường (m/s) từ bài đi bộ 10 mét. Có → kết luận bằng lót giày + tốc độ đi.",
+    )
 
 
 class SessionResponse(BaseModel):
@@ -212,6 +219,9 @@ class SessionDiagnosis(BaseModel):
     prob_features:     Optional[float] = None
     threshold:         Optional[float] = None
     uncertain_delta:   Optional[float] = None    # "Uncertain" khi |prob_parkinson − threshold| < uncertain_delta
+    prob_insole:       Optional[float] = None    # xác suất chỉ từ lót giày
+    walk_speed_mps:    Optional[float] = None    # tốc độ đi 10 mét đã dùng (m/s)
+    decision_method:   Optional[str]   = None    # "insole" | "insole+speed"
     duration_sec:      Optional[float] = None
     n_strides:         Optional[int]   = None
     gait:              dict[str, Optional[float]] = Field(default_factory=dict)

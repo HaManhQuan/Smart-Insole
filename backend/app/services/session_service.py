@@ -40,7 +40,8 @@ def report_to_diagnosis(r) -> SessionDiagnosis:
         sufficient_data=bool(r.sufficient_data) if r.sufficient_data is not None else r.diagnosis != "Insufficient data",
         prob_parkinson=r.prob_parkinson, prob_nn=r.prob_nn, prob_features=r.prob_features,
         threshold=r.threshold, uncertain_delta=r.uncertain_delta, duration_sec=r.duration_sec, n_strides=r.n_strides,
-        gait=r.gait_json or {},
+        gait=r.gait_json or {}, prob_insole=r.prob_insole, walk_speed_mps=r.walk_speed_mps,
+        decision_method=r.decision_method,
     )
 
 
@@ -54,7 +55,8 @@ def _samples_from_influx(session_id: int) -> np.ndarray:
                      if None not in (r["s1"], r["s2"], r["s3"], r["s4"])], np.float32).reshape(-1, 4)
 
 
-async def finalize_session(db: Session, session_id: int, notes: Optional[str] = None) -> SessionDiagnosis:
+async def finalize_session(db: Session, session_id: int, notes: Optional[str] = None,
+                           walk_speed_mps: Optional[float] = None) -> SessionDiagnosis:
     async with ml_service.lock(session_id):
         s = get_session_by_id(db, session_id)
         if s is None:
@@ -69,7 +71,8 @@ async def finalize_session(db: Session, session_id: int, notes: Optional[str] = 
             x = _samples_from_influx(session_id)
 
         try:
-            diagnosis = await ml_service.diagnose(x) if len(x) else insufficient_diagnosis(0, "không có dữ liệu")
+            diagnosis = (await ml_service.diagnose(x, walk_speed_mps) if len(x)
+                         else insufficient_diagnosis(0, "không có dữ liệu"))
         except Exception as e:  # noqa: BLE001  (mô hình chưa sẵn sàng...)
             log.error("Lỗi chẩn đoán session %d: %s", session_id, e)
             raise

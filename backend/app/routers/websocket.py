@@ -15,7 +15,7 @@ Luồng:
 
 Message:
   Vào : {"type": "sensor_sample", "payload": {s1, s2, s3, s4, ts}}
-        {"type": "session_end",   "payload": {}}
+        {"type": "session_end",   "payload": {"walk_speed_mps": 1.05}}   # tốc độ đi 10 m: không bắt buộc
   Ra  : {"type": "window_result", "payload": WindowPrediction}
         {"type": "diagnosis",     "payload": SessionDiagnosis}
         {"type": "error",         "payload": {"message": "..."}}
@@ -27,10 +27,11 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models.schemas import SensorReading, WSMessageType
+from app.models.schemas import SensorReading, SessionEnd, WSMessageType
 from app.services.db_service import get_db, get_influx, get_session_by_id, save_prediction
 from app.services.ml_service import ml_service
 from app.services.session_service import finalize_session
@@ -166,7 +167,13 @@ async def websocket_session(session_id: int, ws: WebSocket, db: Session = Depend
                 if live_task is not None:
                     await asyncio.gather(live_task, return_exceptions=True)
                 try:
-                    diagnosis = await finalize_session(db, session_id)
+                    end = SessionEnd.model_validate(payload or {})
+                except ValidationError as e:
+                    await _send_error(ws, f"session_end không hợp lệ: {e.errors()[0]['msg']}")
+                    continue
+                try:
+                    diagnosis = await finalize_session(db, session_id, notes=end.notes,
+                                                       walk_speed_mps=end.walk_speed_mps)
                     await _send(ws, WSMessageType.DIAGNOSIS, diagnosis.model_dump())
                 except Exception as e:  # noqa: BLE001
                     await _send_error(ws, f"Không chẩn đoán được: {e}")

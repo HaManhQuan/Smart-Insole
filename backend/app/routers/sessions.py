@@ -121,7 +121,7 @@ async def end_session_and_diagnose(
     if s.status == "cancelled":
         raise HTTPException(status_code=400, detail=f"Session id={session_id} đã bị hủy")
     try:
-        return await finalize_session(db, session_id, notes=body.notes)
+        return await finalize_session(db, session_id, notes=body.notes, walk_speed_mps=body.walk_speed_mps)
     except SessionNotFound:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session id={session_id}")
     except Exception as e:  # noqa: BLE001
