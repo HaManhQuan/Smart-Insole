@@ -73,7 +73,7 @@ def remove_baseline(force: np.ndarray, pct: float = BASELINE_PCT) -> np.ndarray:
 class SessionResult:
     label: str                      # "Parkinson" | "Normal" | "Uncertain" | "Insufficient data"
     label_index: int                # 1 | 0 | -1 (Uncertain / Insufficient data)
-    prob_parkinson: float           # xác suất ghép
+    prob_parkinson: float           # xác suất dùng để quyết định (ghép lót giày, hoặc lót giày + tốc độ đi)
     prob_nn: float
     prob_features: float
     threshold: float
@@ -87,6 +87,9 @@ class SessionResult:
     sufficient_data: bool
     window_probs: list[float] = field(default_factory=list)
     gait: dict = field(default_factory=dict)
+    prob_insole: float | None = None        # xác suất ghép chỉ từ lót giày (NN + đặc trưng)
+    walk_speed_mps: float | None = None     # tốc độ đi 10 mét (m/s), nếu có
+    decision_method: str = "insole"         # "insole" | "insole+speed"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -116,6 +119,7 @@ class GaitInferenceEngine:
         self.w = float(self.cfg["ensemble_weight_nn"])
         self.threshold = float(self.cfg["threshold"])
         self.delta = float(self.cfg.get("uncertain_delta", 0.0))
+        self.speed_model = self.cfg.get("speed_model")      # bộ kết hợp lót giày + tốc độ đi (tune.py speed)
         self._lock = threading.Lock()
         log.info("GaitInferenceEngine: window=%d w_nn=%.2f thr=%.3f", self.window, self.w, self.threshold)
 
@@ -124,7 +128,16 @@ class GaitInferenceEngine:
         """Số mẫu tối thiểu để chạy được (2×3 s cắt bỏ + 1 cửa sổ + 1 s)."""
         return 2 * TRIM_SEC * FS + self.window + FS
 
-    def predict_session(self, samples_mv: np.ndarray, fs: float = FS) -> SessionResult:
+    def speed_prob(self, p_insole: float, speed_mps: float) -> float:
+        """Hồi quy logistic trên [logit P(lót giày), tốc độ m/s] (tham số từ config.json)."""
+        m = self.speed_model
+        pc = min(max(p_insole, 1e-4), 1 - 1e-4)
+        x = np.array([np.log(pc / (1 - pc)), speed_mps])
+        z = float(((x - np.array(m["mean"])) / np.array(m["scale"])) @ np.array(m["coef"]) + m["intercept"])
+        return 1.0 / (1.0 + np.exp(-z))
+
+    def predict_session(self, samples_mv: np.ndarray, fs: float = FS,
+                        walk_speed_mps: float | None = None) -> SessionResult:
         x = np.asarray(samples_mv, np.float64)
         if x.ndim != 2 or x.shape[1] != 4:
             raise ValueError(f"Cần mảng (T, 4), nhận {x.shape}")
@@ -148,12 +161,18 @@ class GaitInferenceEngine:
         f = self.feat_fn(fsig, thr_frac=self.feat_thr)
         p_feat = float(self.feat_model.predict_proba(f[None, :])[0, 1])
 
-        p = self.w * p_nn + (1 - self.w) * p_feat
+        p_insole = self.w * p_nn + (1 - self.w) * p_feat
+        use_speed = walk_speed_mps is not None and self.speed_model is not None
+        if use_speed:      # có tốc độ đi 10 mét → bộ kết hợp, ngưỡng / vùng riêng
+            p = self.speed_prob(p_insole, float(walk_speed_mps))
+            thr, delta = float(self.speed_model["threshold"]), float(self.speed_model["uncertain_delta"])
+        else:
+            p, thr, delta = p_insole, self.threshold, self.delta
         n_strides = int(np.nan_to_num(f[FEATURE_NAMES.index("n_strides_per_min")]) * len(force) / FS / 60)
         dur = len(x) / FS
         sufficient = dur >= MIN_SESSION_SEC and n_strides >= MIN_STRIDES
-        is_pd = p >= self.threshold
-        in_band = abs(p - self.threshold) < self.delta
+        is_pd = p >= thr
+        in_band = abs(p - thr) < delta
         gait = {k: (None if not np.isfinite(v) else round(float(v), 4))
                 for k, v in zip(self.feat_names, f)
                 if k in ("stride_mean", "stride_cv", "stance_pct", "swing_cv", "cadence", "fore_heel_ratio")}
@@ -162,11 +181,13 @@ class GaitInferenceEngine:
                    else "Parkinson" if is_pd else "Normal"),
             label_index=(1 if is_pd else 0) if sufficient and not in_band else -1,
             prob_parkinson=round(p, 4), prob_nn=round(p_nn, 4), prob_features=round(p_feat, 4),
-            threshold=round(self.threshold, 4), uncertain_delta=round(self.delta, 4), in_uncertain_band=bool(in_band),
+            threshold=round(thr, 4), uncertain_delta=round(delta, 4), in_uncertain_band=bool(in_band),
             confidence=round(float(p if is_pd else 1 - p), 4),
             duration_sec=round(dur, 1), n_windows=int(len(wp)),
             n_windows_parkinson=int((wp >= 0.5).sum()), n_strides=n_strides, sufficient_data=bool(sufficient),
             window_probs=[round(float(v), 4) for v in wp], gait=gait,
+            prob_insole=round(p_insole, 4), walk_speed_mps=(round(float(walk_speed_mps), 3) if use_speed else None),
+            decision_method="insole+speed" if use_speed else "insole",
         )
 
     @property

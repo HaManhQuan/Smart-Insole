@@ -314,6 +314,27 @@ def segment_features(x: np.ndarray, fn, seg_sec: float = 60, hop_sec: float = 30
 # Chia tập theo người
 # ---------------------------------------------------------------------------
 
+@lru_cache(maxsize=1)
+def load_speeds(raw_dir: str = str(RAW_DIR)) -> dict[str, float]:
+    """Tốc độ đi thường (m/s, cột Speed_01) theo người, từ demographics.txt của GaitPDB.
+    File có dòng thừa cột → đọc thủ công theo số cột của tiêu đề."""
+    lines = (Path(raw_dir) / "demographics.txt").read_text(encoding="latin-1").splitlines()
+    hdr = [h.strip() for h in lines[0].split("\t") if h.strip()]
+    i_id, i_sp = hdr.index("ID"), hdr.index("Speed_01")
+    out = {}
+    for ln in lines[1:]:
+        r = ln.split("\t")
+        if len(r) <= i_sp or not r[i_id].strip():
+            continue
+        try:
+            v = float(r[i_sp])
+        except ValueError:
+            continue
+        if np.isfinite(v):
+            out[r[i_id].strip()] = v
+    return out
+
+
 def subject_table(recs) -> pd.DataFrame:
     rows = {}
     for r in recs:

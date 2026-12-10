@@ -14,6 +14,8 @@ Mục đích: ước lượng hiệu năng đáng tin hơn tập TEST 34 ngườ
 
 Chạy lại được: mỗi fold ngoài xong được lưu vào ml/experiments/nested/fold_<k>.json.
 Chạy: python ml/experiments/nested_cv.py
+      python ml/experiments/nested_cv.py --resummarize   # chỉ tính lại quyết định từ dự đoán đã lưu
+                                                         # (đổi quy tắc vùng / thêm tốc độ đi, không huấn luyện lại)
 """
 import json
 import sys
@@ -84,6 +86,40 @@ def run_fold(k, recs, outer, labels, nn_p):
             "minutes": (time.time() - t0) / 60}
 
 
+def redecide(f, speeds):
+    """Tính lại trọng số, ngưỡng, vùng (chỉ lót giày) và bộ kết hợp tốc độ từ OOF vòng trong đã lưu."""
+    io = f["inner_oof"]
+    subs = sorted(io)
+    y = np.array([io[s]["label"] for s in subs])
+    pn = np.array([io[s]["p_nn"] for s in subs]); pf = np.array([io[s]["p_feat"] for s in subs])
+    dec = tune.choose_decision(y, pn, pf, np.array([io[s]["fold"] for s in subs]))
+    sp_params, _ = tune.fit_speed_combiner(y, dec["pe"], [speeds.get(s) for s in subs])
+    pr = f["predictions"]
+    for s, v in pr.items():
+        v["p"] = float(dec["w"] * v["p_nn"] + (1 - dec["w"]) * v["p_feat"])
+    ps = tune.apply_speed_combiner(sp_params, [pr[s]["p"] for s in pr], [speeds.get(s) for s in pr])
+    for s, q in zip(pr, ps):
+        pr[s]["p_speed"] = float(q)
+    return f | {"w": dec["w"], "thr": dec["thr"], "delta": dec["delta"], "inner_fold_mean_auc": dec["fold_mean_auc"],
+                "decision_rule": tune.DECISION_RULE, "speed_model": sp_params}
+
+
+def speed_summary(folds):
+    rows = [(v, f) for f in folds for v in f["predictions"].values()]
+    y = np.array([v["label"] for v, _ in rows]); q = np.array([v["p_speed"] for v, _ in rows])
+    dl = np.array([f["speed_model"]["uncertain_delta"] for _, f in rows])
+    pred = (q >= 0.5).astype(int); conf = np.abs(q - 0.5) >= dl
+    yc, pc_ = y[conf], pred[conf]
+    return {"auc_pooled": float(roc_auc_score(y, q)), "accuracy": float((pred == y).mean()),
+            "band": {"coverage": float(conf.mean()), "n_uncertain": int((~conf).sum()),
+                     "accuracy_confident": float((pc_ == yc).mean()),
+                     "n_pd_confident_correct": int(((pc_ == 1) & (yc == 1)).sum()),
+                     "n_normal_confident_correct": int(((pc_ == 0) & (yc == 0)).sum()),
+                     "sensitivity_confident": float(((pc_ == 1) & (yc == 1)).sum() / max((yc == 1).sum(), 1)),
+                     "specificity_confident": float(((pc_ == 0) & (yc == 0)).sum() / max((yc == 0).sum(), 1))},
+            "deltas": [f["speed_model"]["uncertain_delta"] for f in folds]}
+
+
 def summarize(folds):
     rows = [(s, v, f) for f in folds for s, v in f["predictions"].items()]
     y = np.array([v["label"] for _, v, _ in rows])
@@ -117,7 +153,23 @@ def summarize(folds):
     return res
 
 
+def resummarize():
+    from gait_data import load_speeds
+    speeds = load_speeds()
+    folds = []
+    for k in range(OUTER_K):
+        fp = OUT / f"fold_{k}.json"
+        f = redecide(json.loads(fp.read_text(encoding="utf-8")), speeds)
+        fp.write_text(json.dumps(f, indent=2), encoding="utf-8")
+        folds.append(f)
+    res = summarize(folds) | {"speed": speed_summary(folds)}
+    (OUT / "nested_summary.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
+    print(json.dumps({a: res[a] for a in res if a != "per_fold"}, indent=2))
+
+
 def main():
+    if "--resummarize" in sys.argv:
+        return resummarize()
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     recs = load_recordings()
     labels = {r.subject: r.label for r in recs}

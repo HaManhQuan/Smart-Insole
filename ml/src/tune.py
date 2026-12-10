@@ -385,10 +385,18 @@ def metrics_at(y, p, thr):
             "n": int(len(y))}
 
 
-UNCERTAIN_TARGET_ACC = 0.90     # vùng "chưa chắc chắn": nhỏ nhất sao cho kết luận ngoài vùng đúng ≥ 90 %
-UNCERTAIN_MIN_CONFIDENT = 20    # ... nhưng vẫn phải kết luận được cho ít nhất 20 người (tránh accuracy trên vài ca)
-UNCERTAIN_MAX_DELTA = 0.50
-DECISION_RULE = "acc90_min20"   # đổi khi đổi quy tắc chọn vùng → nested_cv chạy lại các fold
+# Chỉ lót giày: vùng nhỏ nhất cho accuracy ≥ 90 % ngoài vùng, nhưng vẫn kết luận ≥ 50 % số người
+# (ép 90 % không kèm điều kiện này → vùng ±0,37, gần như không bao giờ kết luận "Parkinson").
+UNCERTAIN_TARGET_ACC = 0.90
+UNCERTAIN_MIN_COVERAGE = 0.5
+UNCERTAIN_MAX_DELTA = 0.30
+DECISION_RULE = "acc90_cov50"   # ghi vào fold nested để biết quy tắc đã dùng
+
+# Lót giày + tốc độ đi (bài đi 10 mét): hồi quy logistic trên [logit P(mô hình), tốc độ m/s];
+# vùng quanh 0,5 nhỏ nhất cho accuracy ≥ 90 % (OOF), vẫn kết luận ≥ SPEED_MIN_CONFIDENT người.
+SPEED_TARGET_ACC = 0.90
+SPEED_MIN_CONFIDENT = 20
+SPEED_MAX_DELTA = 0.49
 
 
 def band_metrics(y, p, thr, delta):
@@ -419,7 +427,7 @@ def choose_decision(y, pn, pf, fk):
     delta, fallback = None, (0.0, -1.0)
     for d in np.arange(0.0, UNCERTAIN_MAX_DELTA + 1e-9, 0.01):
         b = band_metrics(y, pe, best_thr, d)
-        if len(y) - b["n_uncertain"] < UNCERTAIN_MIN_CONFIDENT or "accuracy" not in b:
+        if b["coverage"] < UNCERTAIN_MIN_COVERAGE or "accuracy" not in b:
             break
         if b["accuracy"] > fallback[1]:
             fallback = (float(d), b["accuracy"])
@@ -430,6 +438,90 @@ def choose_decision(y, pn, pf, fk):
         delta = fallback[0]
     return {"w": best_w, "thr": best_thr, "delta": delta, "fold_mean_auc": best_auc,
             "nn_fold_mean_auc": fold_mean_auc(pn), "feat_fold_mean_auc": fold_mean_auc(pf), "pe": pe}
+
+
+def _logit(p):
+    p = np.clip(np.asarray(p, dtype=float), 1e-4, 1 - 1e-4)
+    return np.log(p / (1 - p))
+
+
+def speed_matrix(p_ens, speeds, fill):
+    """[logit P(mô hình), tốc độ m/s]; thiếu tốc độ → điền trung vị của tập huấn luyện."""
+    sp = np.array([fill if v is None or not np.isfinite(v) else v for v in speeds], dtype=float)
+    return np.c_[_logit(p_ens), sp]
+
+
+def fit_speed_combiner(y, p_ens, speeds):
+    """Học bộ kết hợp lót giày + tốc độ trên OOF; chọn vùng bằng dự đoán chéo (không dùng lại chính nó).
+    Trả về dict lưu được vào config.json + xác suất OOF của bộ kết hợp."""
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import StratifiedKFold, cross_val_predict
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    y = np.asarray(y)
+    fill = float(np.nanmedian([v for v in speeds if v is not None]))
+    X = speed_matrix(p_ens, speeds, fill)
+    model = make_pipeline(StandardScaler(), LogisticRegression())
+    q = cross_val_predict(model, X, y, cv=StratifiedKFold(K, shuffle=True, random_state=0), method="predict_proba")[:, 1]
+    delta, fallback = None, (0.0, -1.0)
+    for d in np.arange(0.0, SPEED_MAX_DELTA + 1e-9, 0.01):
+        conf = np.abs(q - 0.5) >= d
+        if conf.sum() < SPEED_MIN_CONFIDENT:
+            break
+        acc = float(((q[conf] >= 0.5) == y[conf]).mean())
+        if acc > fallback[1]:
+            fallback = (float(d), acc)
+        if acc >= SPEED_TARGET_ACC:
+            delta = float(d)
+            break
+    if delta is None:
+        delta = fallback[0]
+    model.fit(X, y)
+    sc, lr = model[0], model[1]
+    params = {"features": ["logit_p_insole", "speed_mps"], "mean": sc.mean_.tolist(), "scale": sc.scale_.tolist(),
+              "coef": lr.coef_[0].tolist(), "intercept": float(lr.intercept_[0]), "threshold": 0.5,
+              "uncertain_delta": delta, "speed_fill": fill}
+    return params, q
+
+
+def apply_speed_combiner(params, p_ens, speeds):
+    X = speed_matrix(p_ens, speeds, params["speed_fill"])
+    z = ((X - np.array(params["mean"])) / np.array(params["scale"])) @ np.array(params["coef"]) + params["intercept"]
+    return 1 / (1 + np.exp(-z))
+
+
+def cmd_speed(args):
+    """Thêm bộ kết hợp lót giày + tốc độ đi vào mô hình đã có (không huấn luyện lại mạng).
+    Cần final_report.json có dev_oof_predictions (lệnh final ghi ra)."""
+    from gait_data import load_speeds
+    rep = json.loads((OUT / "final_report.json").read_text())
+    if "dev_oof_predictions" not in rep:
+        raise SystemExit("final_report.json chưa có dev_oof_predictions → chạy lại: python ml/src/tune.py final")
+    speeds = load_speeds()
+    dev = rep["dev_oof_predictions"]
+    subs = sorted(dev)
+    y = np.array([dev[s]["label"] for s in subs])
+    params, q = fit_speed_combiner(y, [dev[s]["p"] for s in subs], [speeds.get(s) for s in subs])
+    conf = np.abs(q - 0.5) >= params["uncertain_delta"]
+    dev_band = {"delta": params["uncertain_delta"], "coverage": float(conf.mean()), "n_uncertain": int((~conf).sum()),
+                "accuracy": float(((q[conf] >= 0.5) == y[conf]).mean()), "auc": float(roc_auc_score(y, q))}
+    tp = rep["test_predictions"]
+    ts = sorted(tp)
+    yt = np.array([tp[s]["label"] for s in ts])
+    qt = apply_speed_combiner(params, [tp[s]["p"] for s in ts], [speeds.get(s) for s in ts])
+    rep["speed_model"] = params
+    rep["speed_dev_oof_band"] = dev_band
+    rep["speed_test_subject"] = metrics_at(yt, qt, 0.5)
+    rep["speed_test_band"] = band_metrics(yt, qt, 0.5, params["uncertain_delta"])
+    rep["speed_test_predictions"] = {s: {"label": int(tp[s]["label"]), "p": float(v), "speed": speeds.get(s)}
+                                     for s, v in zip(ts, qt)}
+    (OUT / "final_report.json").write_text(json.dumps(rep, indent=2))
+    cfg_path = Path("ml/models/v2/config.json")
+    cfg = json.loads(cfg_path.read_text())
+    cfg["speed_model"] = params
+    cfg_path.write_text(json.dumps(cfg, indent=2))
+    print(json.dumps({k: rep[k] for k in ("speed_model", "speed_dev_oof_band", "speed_test_subject", "speed_test_band")},
+                     indent=2))
 
 
 def cmd_final(args):
@@ -544,12 +636,14 @@ def main():
     b.add_argument("--study", choices=list(SUGGEST), default="nn")
     b.add_argument("--total-trials", type=int, default=0, help="dừng khi study có đủ số trial này (chạy lại → tiếp tục)")
     c = sub.add_parser("final"); c.add_argument("--nn-seeds", type=int, default=3)
+    sub.add_parser("speed", help="thêm bộ kết hợp lót giày + tốc độ đi vào mô hình đã có")
     d = sub.add_parser("features2"); d.add_argument("--trials", type=int, default=200)
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     t0 = time.time()
-    {"features": cmd_features, "features2": cmd_features2, "nn": cmd_nn, "final": cmd_final}[args.cmd](args)
+    {"features": cmd_features, "features2": cmd_features2, "nn": cmd_nn, "final": cmd_final,
+     "speed": cmd_speed}[args.cmd](args)
     print(f"Thời gian: {(time.time() - t0) / 60:.1f} phút")
 
 
