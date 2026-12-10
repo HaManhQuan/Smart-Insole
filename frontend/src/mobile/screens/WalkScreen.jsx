@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Screen, BigButton, Message, ConfirmDialog, C } from '../ui'
 import { WalkSession, WALK_SEC } from '../walkSession'
 
-export default function WalkScreen({ profile, mock, onDone, onExit }) {
+export default function WalkScreen({ profile, walkSpeed, mock, onDone, onExit }) {
   const [state, setState] = useState(null)
   const [askCancel, setAskCancel] = useState(false)
   const sessionRef = useRef(null)
@@ -14,11 +14,11 @@ export default function WalkScreen({ profile, mock, onDone, onExit }) {
   // Tạo 1 lần đo duy nhất (React StrictMode chạy effect 2 lần ở chế độ dev → giữ trong ref)
   useEffect(() => {
     if (!sessionRef.current) {
-      sessionRef.current = new WalkSession(profile.id, setState, { mock })
+      sessionRef.current = new WalkSession(profile.id, setState, { mock, walkSpeed })
       setState(sessionRef.current.state)
       sessionRef.current.start()
     }
-  }, [profile.id, mock])
+  }, [profile.id, mock, walkSpeed])
 
   useEffect(() => {
     if (state?.phase === 'done') onDone(state.diagnosis)

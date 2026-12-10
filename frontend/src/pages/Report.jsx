@@ -194,6 +194,8 @@ export default function Report({ sessionId, onBack }) {
               <StatCard label="Thời gian / bước" value={`${diagnosis.duration_sec != null ? Math.round(diagnosis.duration_sec) + ' s' : '—'} / ${diagnosis.n_strides ?? '—'}`} color="#3B82F6" />
               <StatCard label="Đủ dữ liệu"      value={diagnosis.sufficient_data ? 'Có' : 'Không'}
                         color={diagnosis.sufficient_data ? '#10B981' : '#EF4444'} />
+              <StatCard label="Tốc độ đi 10 m"  value={diagnosis.walk_speed_mps != null ? `${diagnosis.walk_speed_mps.toFixed(2)} m/s` : 'Không đo'}
+                        color={diagnosis.decision_method === 'insole+speed' ? '#3B82F6' : undefined} />
             </div>
 
             {/* Vote distribution */}
@@ -531,7 +533,7 @@ const s = {
 
   // Stats grid
   statsGrid: {
-    display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: 20,
+    display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10, marginBottom: 20,
   },
   statCard: {
     background: '#1E2433', border: '1px solid #2D3548', borderRadius: 10,

@@ -148,7 +148,7 @@ const sessions = {
   /**
    * Kết thúc phiên + nhận chẩn đoán tổng hợp.
    * @param {number} id
-   * @param {{ notes? }} data
+   * @param {{ notes?, walk_speed_mps? }} data  walk_speed_mps: tốc độ đi 10 m (m/s), có thì dùng mô hình kết hợp
    * @returns {Promise<SessionDiagnosis>}
    */
   end: (id, data = {}) => http.patch(`/sessions/${id}/end`, data),
@@ -220,7 +220,7 @@ const health = {
  *   conn.sendSample({ s1, s2, s3, s4, ts })
  *
  *   // Kết thúc session
- *   conn.endSession()
+ *   conn.endSession({ walk_speed_mps: 1.05 })   // tốc độ đi 10 m, có thể bỏ trống
  *
  *   // Đóng
  *   conn.close()
@@ -272,10 +272,11 @@ class WSConnection {
 
   /**
    * Báo hiệu kết thúc session — backend sẽ flush và trả về diagnosis.
+   * @param {{ notes?, walk_speed_mps? }} payload
    */
-  endSession() {
+  endSession(payload = {}) {
     if (!this._isOpen) return
-    this._send('session_end', {})
+    this._send('session_end', payload)
   }
 
   /** Đóng WebSocket. */

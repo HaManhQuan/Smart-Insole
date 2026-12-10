@@ -6,6 +6,7 @@ import { WALK_SEC } from '../walkSession'
 
 const STEPS = [
   'Mang lót giày vào chân phải và bật công tắc.',
+  'Đi thử 10 mét để đo tốc độ (người nhà bấm giờ, có thể bỏ qua).',
   'Bỏ điện thoại vào túi hoặc để người nhà cầm, đi cạnh.',
   `Khi nghe “Bắt đầu đi bộ”, hãy đi thẳng như bình thường trong ${WALK_SEC} giây.`,
 ]

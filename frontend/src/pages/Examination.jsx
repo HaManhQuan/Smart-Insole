@@ -6,7 +6,7 @@
  *   2. Tạo session (POST /sessions)
  *   3. Kết nối BLE → stream sensor
  *   4. WebSocket → backend nhận sample → predict real-time
- *   5. Kết thúc → nhận SessionDiagnosis → chuyển sang Report
+ *   5. Kết thúc (kèm tốc độ đi 10 m nếu bác sĩ nhập) → nhận SessionDiagnosis → chuyển sang Report
  *
  * Props:
  *   patientId  {number|null}  — nếu có, bỏ qua bước chọn bệnh nhân
@@ -22,6 +22,7 @@ import useBLE from '../hooks/useBLE'
 import BLEConnect from '../components/BLEConnect'
 import SensorChart from '../components/SensorChart'
 import ResultDisplay from '../components/ResultDisplay'
+import { speedFromSeconds, endPayload, fmtNum } from '../services/walkSpeed'
 
 // ── Dev flag: mock BLE data (set false khi có firmware thật) ──────────────
 const MOCK_BLE = import.meta.env.VITE_MOCK_BLE === 'true'
@@ -112,6 +113,7 @@ export default function Examination({ patientId: initPatientId, onBack, onFinish
   const [diagnosis,   setDiagnosis]   = useState(null)
   const [statusMsg,   setStatusMsg]   = useState('')
   const [error,       setError]       = useState('')
+  const [walkSec,     setWalkSec]     = useState('')   // số giây đi hết 10 m (bấm giờ tay), bỏ trống được
   const diagnosisRef  = useRef(null)     // tránh stale closure trong timeout fallback
   const fallbackTimer = useRef(null)
 
@@ -196,7 +198,7 @@ export default function Examination({ patientId: initPatientId, onBack, onFinish
   const finishViaRest = useCallback(async () => {
     if (!session || diagnosisRef.current) return
     try {
-      const diag = await api.sessions.end(session.id)
+      const diag = await api.sessions.end(session.id, endPayload(speedFromSeconds(walkSec)))
       diagnosisRef.current = diag
       setDiagnosis(diag)
       setStep(STEP.DONE)
@@ -206,7 +208,7 @@ export default function Examination({ patientId: initPatientId, onBack, onFinish
       setStep(STEP.MEASURING)
       setStatusMsg('')
     }
-  }, [session])
+  }, [session, walkSec])
 
   const handleStop = useCallback(() => {
     if (!session) return
@@ -214,12 +216,12 @@ export default function Examination({ patientId: initPatientId, onBack, onFinish
     setStatusMsg('Đang chẩn đoán trên toàn bộ phiên đo…')
     disconnect()
     if (wsConn?.isOpen) {
-      wsConn.endSession()
+      wsConn.endSession(endPayload(speedFromSeconds(walkSec)))
       fallbackTimer.current = setTimeout(finishViaRest, 20000)
     } else {
       finishViaRest()
     }
-  }, [wsConn, disconnect, session, finishViaRest])
+  }, [wsConn, disconnect, session, finishViaRest, walkSec])
 
   // ── Cleanup khi unmount ───────────────────────────────────────────
   useEffect(() => () => { clearTimeout(fallbackTimer.current); wsConn?.close(); disconnect() }, [])
@@ -327,7 +329,7 @@ export default function Examination({ patientId: initPatientId, onBack, onFinish
 
             {/* Measurement controls */}
             {step === STEP.MEASURING && (
-              <MeasurementBar stats={stats} onStop={handleStop} />
+              <MeasurementBar stats={stats} onStop={handleStop} walkSec={walkSec} onWalkSec={setWalkSec} />
             )}
 
             {/* Done — go to report */}
@@ -363,7 +365,10 @@ export default function Examination({ patientId: initPatientId, onBack, onFinish
 
 // ── MeasurementBar ─────────────────────────────────────────────────────────
 
-function MeasurementBar({ stats, onStop }) {
+function MeasurementBar({ stats, onStop, walkSec, onWalkSec }) {
+  const speed   = speedFromSeconds(walkSec)
+  const invalid = walkSec.trim() !== '' && !speed
+  const tooShort = stats.durationSec < 30
   return (
     <div style={s.measBar}>
       <div style={s.measInfo}>
@@ -373,11 +378,20 @@ function MeasurementBar({ stats, onStop }) {
         <span style={s.measStat}>{stats.sampleCount.toLocaleString()} mẫu</span>
         <span style={s.measStat}>{stats.actualHz.toFixed(1)} Hz</span>
       </div>
+      <label style={s.speedField} title="Bài đi 10 mét bấm giờ tay. Bỏ trống → chỉ dùng dữ liệu lót giày.">
+        Đi 10 m
+        <input style={{ ...s.speedInput, borderColor: invalid ? '#EF4444' : '#2D3548' }}
+          inputMode="decimal" placeholder="giây" value={walkSec} onChange={e => onWalkSec(e.target.value)} />
+        <span style={{ color: invalid ? '#EF4444' : '#475569' }}>
+          {invalid ? 'không hợp lệ' : speed ? `${fmtNum(speed)} m/s` : 'giây'}
+        </span>
+      </label>
       <button
         style={s.stopBtn}
         onClick={onStop}
-        disabled={stats.durationSec < 30}
-        title={stats.durationSec < 30 ? 'Cần đo ít nhất 30 giây (khuyến nghị ≥ 60 giây)' : ''}
+        disabled={tooShort || invalid}
+        title={tooShort ? 'Cần đo ít nhất 30 giây (khuyến nghị ≥ 60 giây)'
+             : invalid ? 'Thời gian đi 10 m không hợp lệ (3,4–100 giây) — sửa hoặc xoá trống' : ''}
       >
         ■ Dừng đo
       </button>
@@ -590,6 +604,11 @@ const s = {
   },
   measLabel: { fontSize: 12, color: '#E2E8F0', fontWeight: 500 },
   measStat:  { fontSize: 12, color: '#475569', fontVariantNumeric: 'tabular-nums' },
+  speedField: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#94A3B8' },
+  speedInput: {
+    width: 56, background: '#0F1420', border: '1px solid #2D3548', borderRadius: 6,
+    padding: '4px 6px', color: '#E2E8F0', fontSize: 12, textAlign: 'right',
+  },
   stopBtn: {
     background: '#EF4444', border: 'none', borderRadius: 7,
     padding: '7px 16px', color: '#fff',

@@ -5,12 +5,14 @@
  *                                                     ↘ error (mất kết nối, không có dữ liệu...)
  *
  * Chỉ gửi mẫu lên server trong lúc "walking": lúc kết nối và đếm ngược người dùng còn đứng yên.
+ * Có tốc độ đi 10 m (đo ở màn hình trước) thì gửi kèm walk_speed_mps khi kết thúc.
  * Kết thúc: gửi session_end qua WebSocket, chờ "diagnosis"; WebSocket không trả lời thì
  * gọi PATCH /sessions/{id}/end (backend idempotent).
  */
 
 import api from '../services/apiService'
 import bleService, { BLEStatus } from '../services/bleServices'
+import { endPayload } from '../services/walkSpeed'
 import { speak, vibrate, keepScreenOn } from './feedback'
 
 export const WALK_SEC = 60
@@ -24,12 +26,15 @@ export class WalkSession {
   /**
    * @param {number} patientId
    * @param {(state) => void} onChange
-   * @param {{ mock?: boolean }} options  mock: giả lập lót giày (chỉ để thử giao diện trên trình duyệt)
+   * @param {{ mock?: boolean, walkSpeed?: number|null }} options
+   *   mock: giả lập lót giày (chỉ để thử giao diện trên trình duyệt)
+   *   walkSpeed: tốc độ đi 10 m (m/s) đo trước đó, gửi kèm khi kết thúc phiên
    */
-  constructor(patientId, onChange, { mock = false } = {}) {
+  constructor(patientId, onChange, { mock = false, walkSpeed = null } = {}) {
     this.patientId = patientId
     this.onChange = onChange
     this.mock = mock
+    this.walkSpeed = walkSpeed
     this.state = { phase: 'connecting', countdown: COUNTDOWN_SEC, elapsed: 0, total: WALK_SEC,
                    message: 'Đang kết nối lót giày…', diagnosis: null, sessionId: null }
     this._ws = null
@@ -132,7 +137,7 @@ export class WalkSession {
     speak(completed ? 'Đã xong. Bạn có thể dừng lại.' : 'Đã dừng đo.')
     this._set({ phase: 'analyzing', message: 'Đang phân tích dáng đi…' })
     if (this._ws?.isOpen) {
-      this._ws.endSession()
+      this._ws.endSession(endPayload(this.walkSpeed))
       this._later(() => this._finishViaRest(), DIAGNOSIS_TIMEOUT_MS)
     } else {
       this._finishViaRest()
@@ -142,7 +147,7 @@ export class WalkSession {
   async _finishViaRest() {
     if (this.state.diagnosis) return
     try {
-      this._done(await api.sessions.end(this.state.sessionId))
+      this._done(await api.sessions.end(this.state.sessionId, endPayload(this.walkSpeed)))
     } catch (err) {
       this._fail(`Không nhận được kết quả từ máy chủ. ${friendlyError(err)}`)
     }
