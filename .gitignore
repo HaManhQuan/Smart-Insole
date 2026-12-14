@@ -101,3 +101,8 @@ docs/
 
 # Cache đặc trưng khi dò tham số (tính lại được)
 ml/experiments/cache/
+
+# Skill Hallmark (cài lại bằng: npx skills add nutlope/hallmark --agent claude-code), file lock và dữ liệu tạm của nó
+.claude/skills/hallmark/
+.hallmark/
+skills-lock.json
