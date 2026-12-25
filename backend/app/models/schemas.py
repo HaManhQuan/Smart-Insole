@@ -289,6 +289,7 @@ class ModelInfo(BaseModel):
 # ---------------------------------------------------------------------------
 
 class WSMessageType(str):
+    AUTH           = "auth"             # frontend → backend: token, message đầu tiên của phiên thuộc nhóm gia đình
     SENSOR_SAMPLE  = "sensor_sample"    # frontend → backend: 1 ADC sample
     WINDOW_RESULT  = "window_result"    # backend → frontend: kết quả 1 window
     SESSION_END    = "session_end"      # frontend → backend: kết thúc session
@@ -322,6 +323,126 @@ class ErrorResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Kiểm tra nhanh
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Tài khoản và nhóm gia đình (app điện thoại)
+# ---------------------------------------------------------------------------
+
+class _PhoneMixin(BaseModel):
+    phone: str = Field(..., examples=["0912345678"])
+
+    @field_validator("phone")
+    @classmethod
+    def normalize_phone(cls, v: str) -> str:
+        digits = "".join(ch for ch in v if ch.isdigit())
+        if not 9 <= len(digits) <= 15:
+            raise ValueError("Số điện thoại phải có 9–15 chữ số")
+        return digits
+
+
+class UserRegister(_PhoneMixin):
+    display_name: str = Field(..., min_length=1, max_length=60, examples=["Quân"])
+    password:     str = Field(..., min_length=6, max_length=100)
+
+    @field_validator("display_name")
+    @classmethod
+    def strip_display(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Tên hiển thị không được để trống")
+        return v
+
+
+class UserLogin(_PhoneMixin):
+    password: str = Field(..., min_length=1, max_length=100)
+
+
+class UserResponse(BaseModel):
+    id:           int
+    phone:        str
+    display_name: str
+
+    model_config = {"from_attributes": True}
+
+
+class AuthResponse(BaseModel):
+    token: str
+    user:  UserResponse
+
+
+class FamilyCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60, examples=["Gia đình Hà"])
+
+    @field_validator("name")
+    @classmethod
+    def strip_family(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Tên nhóm không được để trống")
+        return v
+
+
+class FamilyJoin(BaseModel):
+    code: str = Field(..., examples=["482913"])
+
+    @field_validator("code")
+    @classmethod
+    def six_digits(cls, v: str) -> str:
+        v = "".join(ch for ch in v if ch.isdigit())
+        if len(v) != 6:
+            raise ValueError("Mã mời gồm 6 chữ số")
+        return v
+
+
+class FamilyMemberResponse(BaseModel):
+    user_id:      int
+    display_name: str
+    phone:        str
+    role:         str
+    is_me:        bool
+
+
+class FamilyResponse(BaseModel):
+    id:          int
+    name:        str
+    invite_code: str
+    my_role:     str
+    members:     list[FamilyMemberResponse]
+
+
+class MeResponse(BaseModel):
+    user:   UserResponse
+    family: Optional[FamilyResponse] = None
+
+
+class FamilyPatientUpdate(BaseModel):
+    full_name:  Optional[str] = Field(None, min_length=2, max_length=120)
+    birth_year: Optional[int] = Field(None, ge=1900)
+    gender:     Optional[str] = Field(None, pattern="^(male|female|other)$")
+    notes:      Optional[str] = Field(None, max_length=500)
+
+    @field_validator("full_name")
+    @classmethod
+    def strip_name(cls, v: Optional[str]) -> Optional[str]:
+        return v.strip() if v is not None else v
+
+    @field_validator("birth_year")
+    @classmethod
+    def not_in_future(cls, v: Optional[int]) -> Optional[int]:
+        if v is not None and v > datetime.now().year:
+            raise ValueError("Năm sinh không được lớn hơn năm hiện tại")
+        return v
+
+
+class FamilyAttachItem(BaseModel):
+    id:         int = Field(..., gt=0)
+    full_name:  str
+    birth_year: int
+
+
+class FamilyAttach(BaseModel):
+    patients: list[FamilyAttachItem] = Field(..., min_length=1, max_length=50)
+
 
 if __name__ == "__main__":
     import json

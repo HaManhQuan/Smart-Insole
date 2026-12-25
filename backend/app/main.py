@@ -28,7 +28,7 @@ from app.services.db_service import (
     check_influx_health,
     get_db,
 )
-from app.routers import patients, sessions, predictions, websocket
+from app.routers import auth, families, patients, sessions, predictions, websocket
 
 logging.basicConfig(
     level=logging.DEBUG if settings.DEBUG else logging.INFO,
@@ -150,6 +150,8 @@ app.include_router(patients.router,   prefix=settings.API_PREFIX)
 app.include_router(sessions.router,   prefix=settings.API_PREFIX)
 app.include_router(predictions.router, prefix=settings.API_PREFIX)
 app.include_router(websocket.router,  prefix=settings.API_PREFIX)
+app.include_router(auth.router,       prefix=settings.API_PREFIX)
+app.include_router(families.router,   prefix=settings.API_PREFIX)
 
 
 # ---------------------------------------------------------------------------

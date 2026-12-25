@@ -13,8 +13,12 @@ Luồng:
   Nếu WebSocket rớt giữa chừng, bộ đệm vẫn được giữ; PATCH /sessions/{id}/end sẽ
   chẩn đoán từ bộ đệm đó (hoặc từ InfluxDB nếu backend đã khởi động lại).
 
+Phiên của hồ sơ thuộc nhóm gia đình: message ĐẦU TIÊN phải là "auth" với token của thành viên nhóm
+(trình duyệt không gửi được header Authorization qua WebSocket; không để token trong URL vì URL bị ghi log).
+
 Message:
-  Vào : {"type": "sensor_sample", "payload": {s1, s2, s3, s4, ts}}
+  Vào : {"type": "auth",          "payload": {"token": "..."}}
+        {"type": "sensor_sample", "payload": {s1, s2, s3, s4, ts}}
         {"type": "session_end",   "payload": {"walk_speed_mps": 1.05}}   # tốc độ đi 10 m: không bắt buộc
   Ra  : {"type": "window_result", "payload": WindowPrediction}
         {"type": "diagnosis",     "payload": SessionDiagnosis}
@@ -33,6 +37,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.models.schemas import SensorReading, SessionEnd, WSMessageType
 from app.services.db_service import get_db, get_influx, get_session_by_id, save_prediction
+from app.services.family_service import can_access, membership, user_from_token
 from app.services.ml_service import ml_service
 from app.services.session_service import finalize_session
 
@@ -48,14 +53,15 @@ class ConnectionManager:
     def __init__(self):
         self._active: dict[int, WebSocket] = {}
 
-    async def connect(self, session_id: int, ws: WebSocket) -> bool:
+    async def connect(self, session_id: int, ws: WebSocket, accepted: bool = False) -> bool:
         if session_id in self._active:
             await ws.close(code=1008, reason=f"Session {session_id} đang có kết nối khác")
             return False
         if len(self._active) >= settings.WS_MAX_CONNECTIONS:
             await ws.close(code=1013, reason="Quá nhiều kết nối")
             return False
-        await ws.accept()
+        if not accepted:
+            await ws.accept()
         self._active[session_id] = ws
         return True
 
@@ -72,6 +78,19 @@ async def _send(ws: WebSocket, msg_type: str, payload: dict) -> None:
 
 async def _send_error(ws: WebSocket, message: str) -> None:
     await _send(ws, WSMessageType.ERROR, {"message": message})
+
+
+async def _authorized(ws: WebSocket, db: Session, patient) -> bool:
+    """Chờ message auth (tối đa 10 s) và kiểm tra token thuộc thành viên của nhóm có hồ sơ này."""
+    try:
+        msg = json.loads(await asyncio.wait_for(ws.receive_text(), timeout=10.0))
+        if msg["type"] != WSMessageType.AUTH:
+            return False
+        user = user_from_token(db, str(msg["payload"]["token"]))
+    except (asyncio.TimeoutError, WebSocketDisconnect, json.JSONDecodeError, KeyError, TypeError):
+        return False
+    m = membership(db, user) if user else None
+    return m is not None and can_access(patient, m.family_id)
 
 
 class InfluxBatcher:
@@ -116,7 +135,14 @@ async def websocket_session(session_id: int, ws: WebSocket, db: Session = Depend
         await _send_error(ws, f"Session {session_id} không hợp lệ hoặc đã kết thúc")
         await ws.close()
         return
-    if not await manager.connect(session_id, ws):
+    needs_auth = session.patient.family_id is not None
+    if needs_auth:
+        await ws.accept()
+        if not await _authorized(ws, db, session.patient):
+            await _send_error(ws, "Không có quyền với phiên đo này")
+            await ws.close(code=1008)
+            return
+    if not await manager.connect(session_id, ws, accepted=needs_auth):
         return
 
     buf = ml_service.get_buffer(session_id)
@@ -161,6 +187,9 @@ async def websocket_session(session_id: int, ws: WebSocket, db: Session = Depend
                 # chỉ chạy 1 lần cập nhật tại một thời điểm, không chặn việc nhận mẫu
                 if (live_task is None or live_task.done()) and ml_service.live_due(buf):
                     live_task = asyncio.create_task(run_live_update())
+
+            elif msg_type == WSMessageType.AUTH:
+                continue                            # phiên phòng khám: không cần đăng nhập
 
             elif msg_type == WSMessageType.SESSION_END:
                 influx.flush()

@@ -80,6 +80,7 @@ class PatientORM(Base):
     gender     = Column(String(10), nullable=False)
     phone      = Column(String(20), nullable=True)
     notes      = Column(Text, nullable=True)
+    family_id  = Column(Integer, ForeignKey("families.id"), nullable=True, index=True)  # hồ sơ của nhóm gia đình (app)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     sessions = relationship("SessionORM", back_populates="patient", lazy="dynamic")
@@ -153,6 +154,52 @@ class ReportORM(Base):
     session = relationship("SessionORM", back_populates="report")
 
 
+# --- Tài khoản và nhóm gia đình (app điện thoại: người nhà đo hộ, người thân ở xa xem) ---
+
+class UserORM(Base):
+    __tablename__ = "users"
+
+    id            = Column(Integer, primary_key=True, index=True)
+    phone         = Column(String(15), nullable=False, unique=True, index=True)   # tên đăng nhập, chỉ chữ số
+    display_name  = Column(String(60), nullable=False)
+    password_hash = Column(String(200), nullable=False)
+    created_at    = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class AuthTokenORM(Base):
+    __tablename__ = "auth_tokens"
+
+    id         = Column(Integer, primary_key=True)
+    user_id    = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)      # sha256 của token
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class FamilyORM(Base):
+    __tablename__ = "families"
+
+    id          = Column(Integer, primary_key=True, index=True)
+    name        = Column(String(60), nullable=False)
+    invite_code = Column(String(6), nullable=False, unique=True, index=True)
+    created_at  = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    members = relationship("FamilyMemberORM", back_populates="family", cascade="all, delete-orphan")
+
+
+class FamilyMemberORM(Base):
+    __tablename__ = "family_members"
+
+    id        = Column(Integer, primary_key=True)
+    family_id = Column(Integer, ForeignKey("families.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id   = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True)  # 1 người – 1 nhóm
+    role      = Column(String(10), nullable=False, default="member")                # "owner" | "member"
+    joined_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    family = relationship("FamilyORM", back_populates="members")
+    user   = relationship("UserORM")
+
+
 # ---------------------------------------------------------------------------
 # Tạo bảng (gọi khi startup)
 # ---------------------------------------------------------------------------
@@ -161,6 +208,7 @@ def create_tables() -> None:
     """Tạo tất cả bảng nếu chưa tồn tại. Gọi 1 lần trong main.py startup."""
     Base.metadata.create_all(bind=engine)
     _migrate_reports_v2()
+    _migrate_patients_family()
     log.info("PostgreSQL tables ready")
 
 
@@ -186,6 +234,17 @@ def _migrate_reports_v2() -> None:
             if sqlite:
                 typ = {"DOUBLE PRECISION": "REAL", "JSON": "TEXT"}.get(typ, typ)
             conn.execute(text(f"ALTER TABLE reports ADD COLUMN {col} {typ}"))
+
+
+def _migrate_patients_family() -> None:
+    """Thêm patients.family_id cho DB tạo trước khi có nhóm gia đình."""
+    from sqlalchemy import inspect
+
+    if "family_id" in {c["name"] for c in inspect(engine).get_columns("patients")}:
+        return
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE patients ADD COLUMN family_id INTEGER REFERENCES families(id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_patients_family_id ON patients (family_id)"))
 
 
 # ---------------------------------------------------------------------------
@@ -244,8 +303,8 @@ def list_patients(
     per_page: int = 20,
     search: Optional[str] = None,
 ) -> tuple[list[PatientORM], int]:
-    """Trả về (items, total) cho phân trang."""
-    q = db.query(PatientORM)
+    """Trả về (items, total) cho phân trang. Không gồm hồ sơ riêng của các nhóm gia đình."""
+    q = db.query(PatientORM).filter(PatientORM.family_id.is_(None))
     if search:
         q = q.filter(PatientORM.full_name.ilike(f"%{search}%"))
     total = q.count()

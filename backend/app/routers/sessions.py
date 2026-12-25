@@ -33,6 +33,8 @@ from app.services.db_service import (
     get_predictions_by_session,
     InfluxDBService,
 )
+from app.routers.auth import family_scope
+from app.services.family_service import can_access
 from app.services.ml_service import ml_service
 from app.services.session_service import SessionNotFound, finalize_session, report_to_diagnosis
 
@@ -43,9 +45,10 @@ router = APIRouter(prefix="/sessions", tags=["sessions"])
 # Helper
 # ---------------------------------------------------------------------------
 
-def _session_or_404(session_id: int, db: Session):
+def session_or_404(session_id: int, db: Session, family_id: int | None):
+    """Phiên của hồ sơ gia đình chỉ thành viên nhóm thấy; người khác nhận 404 như không tồn tại."""
     s = get_session_by_id(db, session_id)
-    if not s:
+    if not s or not can_access(s.patient, family_id):
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session id={session_id}")
     return s
 
@@ -79,10 +82,11 @@ def _pred_from_row(r) -> WindowPrediction:
 def start_session(
     body: SessionCreate,
     db:   Session = Depends(get_db),
+    family_id: int | None = Depends(family_scope),
 ):
     # Kiểm tra bệnh nhân tồn tại
     patient = get_patient(db, body.patient_id)
-    if not patient:
+    if not patient or not can_access(patient, family_id):
         raise HTTPException(
             status_code=404,
             detail=f"Không tìm thấy bệnh nhân id={body.patient_id}",
@@ -97,8 +101,9 @@ def start_session(
     summary="Chi tiết phiên khám",
     responses={404: {"model": ErrorResponse}},
 )
-def get_session(session_id: int, db: Session = Depends(get_db)):
-    return session_response(_session_or_404(session_id, db))
+def get_session(session_id: int, db: Session = Depends(get_db),
+    family_id: int | None = Depends(family_scope)):
+    return session_response(session_or_404(session_id, db, family_id))
 
 
 @router.patch(
@@ -111,13 +116,14 @@ async def end_session_and_diagnose(
     session_id: int,
     body:       SessionEnd    = SessionEnd(),
     db:         Session       = Depends(get_db),
+    family_id: int | None = Depends(family_scope),
 ):
     """
     Kết thúc phiên và chẩn đoán trên TOÀN BỘ tín hiệu của phiên.
     Idempotent: nếu phiên đã kết thúc (ví dụ qua WebSocket session_end) thì trả lại
     chẩn đoán đã lưu thay vì báo lỗi.
     """
-    s = _session_or_404(session_id, db)
+    s = session_or_404(session_id, db, family_id)
     if s.status == "cancelled":
         raise HTTPException(status_code=400, detail=f"Session id={session_id} đã bị hủy")
     try:
@@ -138,13 +144,14 @@ def ingest_sensor_window(
     session_id: int,
     window:     SensorWindow,
     db:         Session          = Depends(get_db),
+    family_id: int | None = Depends(family_scope),
     influx:     InfluxDBService  = Depends(get_influx),
 ):
     """
     Chế độ REST (không dùng WebSocket): frontend gửi từng đoạn tín hiệu.
     Ghi InfluxDB và thêm vào bộ đệm của phiên để PATCH /end chẩn đoán được.
     """
-    s = _session_or_404(session_id, db)
+    s = session_or_404(session_id, db, family_id)
     if s.status != "active":
         raise HTTPException(
             status_code=400,
@@ -173,8 +180,9 @@ def ingest_sensor_window(
     summary="Lịch sử predict của phiên",
     responses={404: {"model": ErrorResponse}},
 )
-def get_session_predictions(session_id: int, db: Session = Depends(get_db)):
-    _session_or_404(session_id, db)
+def get_session_predictions(session_id: int, db: Session = Depends(get_db),
+    family_id: int | None = Depends(family_scope)):
+    session_or_404(session_id, db, family_id)
     rows = get_predictions_by_session(db, session_id)
 
     predictions = [_pred_from_row(r) for r in rows]
@@ -193,8 +201,9 @@ def get_session_predictions(session_id: int, db: Session = Depends(get_db)):
     summary="Chẩn đoán tổng hợp của phiên đã kết thúc",
     responses={404: {"model": ErrorResponse}, 400: {"model": ErrorResponse}},
 )
-def get_session_diagnosis(session_id: int, db: Session = Depends(get_db)):
-    s = _session_or_404(session_id, db)
+def get_session_diagnosis(session_id: int, db: Session = Depends(get_db),
+    family_id: int | None = Depends(family_scope)):
+    s = session_or_404(session_id, db, family_id)
     if not s.report:
         raise HTTPException(
             status_code=400,

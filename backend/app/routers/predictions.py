@@ -20,6 +20,8 @@ from app.services.db_service import (
     get_session_by_id,
     save_prediction,
 )
+from app.routers.auth import family_scope
+from app.services.family_service import can_access
 from app.services.ml_service import ml_service
 
 router = APIRouter(tags=["predictions"])
@@ -38,6 +40,7 @@ router = APIRouter(tags=["predictions"])
 async def predict_window(
     body: PredictionRequest,
     db:   Session = Depends(get_db),
+    family_id: int | None = Depends(family_scope),
 ):
     """
     Dự đoán trên MỘT ĐOẠN tín hiệu liên tục (mV, 50 Hz) — cần ≥ ~20 s.
@@ -48,7 +51,7 @@ async def predict_window(
         raise HTTPException(status_code=503, detail="ML model chưa sẵn sàng. Kiểm tra logs để biết thêm.")
 
     session = get_session_by_id(db, body.session_id)
-    if not session:
+    if not session or not can_access(session.patient, family_id):
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session id={body.session_id}")
     if session.status != "active":
         raise HTTPException(status_code=400, detail=f"Session id={body.session_id} đã kết thúc")

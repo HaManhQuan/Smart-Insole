@@ -5,6 +5,8 @@ GET  /api/v1/patients            ← danh sách (phân trang + tìm kiếm)
 POST /api/v1/patients            ← tạo mới
 GET  /api/v1/patients/{id}       ← chi tiết 1 bệnh nhân
 GET  /api/v1/patients/{id}/sessions  ← lịch sử phiên khám
+
+Hồ sơ của nhóm gia đình (app điện thoại) không nằm trong danh sách; xem routers/families.py.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -17,6 +19,7 @@ from app.models.schemas import (
     SessionResponse,
     ErrorResponse,
 )
+from app.routers.auth import family_scope
 from app.routers.sessions import session_response
 from app.services.db_service import (
     get_db,
@@ -25,6 +28,7 @@ from app.services.db_service import (
     list_patients,
     list_sessions_by_patient,
 )
+from app.services.family_service import can_access
 
 router = APIRouter(prefix="/patients", tags=["patients"])
 
@@ -67,9 +71,10 @@ def get_patients(
 def get_patient_detail(
     patient_id: int,
     db: Session = Depends(get_db),
+    family_id: int | None = Depends(family_scope),
 ):
     patient = get_patient(db, patient_id)
-    if not patient:
+    if not patient or not can_access(patient, family_id):
         raise HTTPException(status_code=404, detail=f"Không tìm thấy bệnh nhân id={patient_id}")
     return patient
 
@@ -84,9 +89,10 @@ def get_patient_sessions(
     patient_id: int,
     limit: int  = Query(default=10, ge=1, le=50),
     db: Session = Depends(get_db),
+    family_id: int | None = Depends(family_scope),
 ):
     patient = get_patient(db, patient_id)
-    if not patient:
+    if not patient or not can_access(patient, family_id):
         raise HTTPException(status_code=404, detail=f"Không tìm thấy bệnh nhân id={patient_id}")
 
     sessions = list_sessions_by_patient(db, patient_id=patient_id, limit=limit)
