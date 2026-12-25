@@ -26,7 +26,7 @@ export function Screen({ title, onBack, children, footer }) {
 }
 
 /** kind: primary | secondary | danger | plain */
-export function BigButton({ children, onClick, kind = 'primary', disabled = false, style }) {
+export function BigButton({ children, onClick, kind = 'primary', disabled = false, style, type = 'button' }) {
   const k = {
     primary:   { background: C.primary, color: '#fff', border: `3px solid ${C.primary}` },
     secondary: { background: '#fff', color: C.primary, border: `3px solid ${C.primary}` },
@@ -34,7 +34,7 @@ export function BigButton({ children, onClick, kind = 'primary', disabled = fals
     plain:     { background: 'transparent', color: C.muted, border: '3px solid transparent', minHeight: 56, fontSize: 22 },
   }[kind]
   return (
-    <button onClick={onClick} disabled={disabled}
+    <button type={type} onClick={onClick} disabled={disabled}
       style={{ ...st.big, ...k, ...(disabled ? { opacity: 0.45 } : null), ...style }}>
       {children}
     </button>
@@ -55,6 +55,22 @@ export function ConfirmDialog({ text, yes, no, onYes, onNo }) {
       </div>
     </div>
   )
+}
+
+/** Ô nhập có nhãn. */
+export function Field({ label, ...input }) {
+  return (
+    <label>
+      <span style={st.fieldLabel}>{label}</span>
+      <input style={st.input} autoComplete="off" {...input} />
+    </label>
+  )
+}
+
+/** Lỗi API cho người dùng: câu tiếng Việt từ máy chủ, hoặc báo mất kết nối. */
+export function errorText(err) {
+  if (err?.status) return typeof err.detail === 'string' ? err.detail : 'Máy chủ báo lỗi, hãy thử lại.'
+  return 'Không kết nối được máy chủ. Kiểm tra mạng và địa chỉ máy chủ trong Cài đặt.'
 }
 
 export const LABELS = {

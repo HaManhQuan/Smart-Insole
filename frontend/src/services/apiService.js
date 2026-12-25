@@ -75,9 +75,14 @@ const http = axios.create({
 // Interceptors
 // ---------------------------------------------------------------------------
 
-// Request: log trong dev
+// Token đăng nhập của app điện thoại (mobile/account.js đặt vào); web bác sĩ không dùng → để trống
+let authToken = null
+export function setAuthToken(token) { authToken = token || null }
+
+// Request: gắn token (nếu có), log trong dev
 http.interceptors.request.use((config) => {
   if (!config.baseURL) config.baseURL = apiUrl
+  if (authToken) config.headers.Authorization = `Bearer ${authToken}`
   if (import.meta.env.DEV) {
     console.log(`[API] ${config.method?.toUpperCase()} ${config.url}`)
   }
@@ -89,10 +94,12 @@ http.interceptors.response.use(
   (res) => res.data,
   (err) => {
     const status  = err.response?.status
-    const detail  = err.response?.data?.detail || err.response?.data?.error || err.message
+    const raw     = err.response?.data?.detail || err.response?.data?.error || err.message
+    // 422: FastAPI trả danh sách lỗi từng trường
+    const detail  = Array.isArray(raw) ? raw.map((e) => e.msg?.replace(/^Value error, /, '')).join('; ') : raw
     const message = `[${status ?? 'Network'}] ${detail}`
     console.error('[API Error]', message)
-    return Promise.reject(new Error(message))
+    return Promise.reject(Object.assign(new Error(message), { status, detail }))
   },
 )
 
@@ -194,6 +201,30 @@ const predictions = {
 }
 
 // ---------------------------------------------------------------------------
+// Tài khoản và nhóm gia đình (app điện thoại, cần đăng nhập)
+// ---------------------------------------------------------------------------
+
+const auth = {
+  register: (data) => http.post('/auth/register', data),   // { phone, display_name, password }
+  login:    (data) => http.post('/auth/login', data),      // { phone, password }
+  logout:   () => http.post('/auth/logout'),
+  me:       () => http.get('/auth/me'),                    // { user, family | null }
+}
+
+const families = {
+  create:        (name) => http.post('/families', { name }),
+  join:          (code) => http.post('/families/join', { code }),
+  newCode:       () => http.post('/families/me/invite-code'),
+  removeMember:  (userId) => http.delete(`/families/me/members/${userId}`),
+  patients:      () => http.get('/families/me/patients'),
+  createPatient: (data) => http.post('/families/me/patients', data),
+  updatePatient: (id, data) => http.patch(`/families/me/patients/${id}`, data),
+  deletePatient: (id) => http.delete(`/families/me/patients/${id}`),
+  attach:        (patients) => http.post('/families/me/patients/attach', { patients }),   // [{id, full_name, birth_year}]
+  sessions:      (id, limit = 30) => http.get(`/families/me/patients/${id}/sessions`, { params: { limit } }),
+}
+
+// ---------------------------------------------------------------------------
 // Health
 // ---------------------------------------------------------------------------
 
@@ -236,6 +267,7 @@ class WSConnection {
     this._socket = new WebSocket(url)
 
     this._socket.onopen = () => {
+      if (authToken) this._send('auth', { token: authToken })   // phải là message đầu tiên
       this._isOpen = true
       console.log(`[WS] Connected: session=${sessionId}`)
     }
@@ -327,8 +359,8 @@ const ws = {
 // Export
 // ---------------------------------------------------------------------------
 
-const api = { patients, sessions, predictions, health, ws }
+const api = { patients, sessions, predictions, auth, families, health, ws }
 export default api
 
 // Named exports để dùng trực tiếp nếu cần
-export { patients, sessions, predictions, health, ws, WSConnection }
+export { patients, sessions, predictions, auth, families, health, ws, WSConnection }

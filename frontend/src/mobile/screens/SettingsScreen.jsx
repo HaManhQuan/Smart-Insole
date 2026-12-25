@@ -1,24 +1,23 @@
 /**
- * Cài đặt (thường do người nhà làm 1 lần): địa chỉ máy chủ, giọng nói, lót giày, xoá hồ sơ.
+ * Cài đặt (thường do người nhà làm 1 lần): địa chỉ máy chủ, giọng nói, lót giày.
  */
 import { useState } from 'react'
-import { Screen, BigButton, Message, ConfirmDialog, C, st } from '../ui'
+import { Screen, BigButton, Message, C, st } from '../ui'
 import { getApiUrl, pingServer, saveServerUrl } from '../../services/apiService'
 import bleService, { isNativeApp } from '../../services/bleServices'
-import { removeProfile } from '../profiles'
 
-export default function SettingsScreen({ profiles, voiceOn, onVoiceChange, onProfilesChanged, onBack, firstRun }) {
+export default function SettingsScreen({ voiceOn, onVoiceChange, onServerChanged, onBack, firstRun }) {
   const [url, setUrl] = useState(getApiUrl().replace(/\/api\/v1$/, ''))
   const [check, setCheck] = useState(null)          // {ok, text}
   const [busy, setBusy] = useState(false)
-  const [toDelete, setToDelete] = useState(null)
   const [forgot, setForgot] = useState(false)
 
   async function testAndSave() {
     setBusy(true); setCheck(null)
     try {
       const h = await pingServer(url)
-      await saveServerUrl(url)
+      const before = getApiUrl()
+      if (await saveServerUrl(url) !== before) await onServerChanged()   // token của máy chủ cũ: không gửi sang máy chủ mới
       const model = h?.services?.ml_model?.status === 'ok'
       setCheck({ ok: true, text: model ? '✓ Đã kết nối máy chủ.' : '✓ Đã kết nối, nhưng máy chủ chưa nạp mô hình.' })
       if (firstRun) setTimeout(onBack, 800)
@@ -65,25 +64,7 @@ export default function SettingsScreen({ profiles, voiceOn, onVoiceChange, onPro
             {forgot && <Message color={C.green}>Lần đo tới sẽ hỏi chọn lót giày.</Message>}
           </section>
         )}
-
-        {profiles.length > 0 && (
-          <section>
-            <span style={st.fieldLabel}>Xoá người khỏi điện thoại</span>
-            {profiles.map((p) => (
-              <BigButton key={p.id} kind="danger" onClick={() => setToDelete(p)} style={{ marginBottom: 10 }}>
-                Xoá {p.full_name}
-              </BigButton>
-            ))}
-          </section>
-        )}
       </>)}
-
-      {toDelete && (
-        <ConfirmDialog text={`Xoá ${toDelete.full_name} khỏi điện thoại? Kết quả cũ vẫn được giữ trên máy chủ.`}
-          yes="Xoá" no="Không xoá"
-          onYes={async () => { await removeProfile(toDelete.id); setToDelete(null); onProfilesChanged() }}
-          onNo={() => setToDelete(null)} />
-      )}
     </Screen>
   )
 }

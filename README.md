@@ -126,9 +126,10 @@ Smart Insole/
 │       ├── main.py           # FastAPI entry point
 │       ├── config.py         # Đọc biến từ .env
 │       ├── models/schemas.py # Pydantic schemas
-│       ├── routers/          # patients, sessions, predictions, websocket
+│       ├── routers/          # patients, sessions, predictions, websocket, auth, families
 │       └── services/
 │           ├── db_service.py # PostgreSQL + InfluxDB
+│           ├── family_service.py # tài khoản, nhóm gia đình, quyền truy cập
 │           └── ml_service.py # Load model, chạy inference
 │
 ├── frontend/
@@ -136,6 +137,7 @@ Smart Insole/
 │   ├── src/
 │   │   ├── App.jsx
 │   │   ├── pages/            # Dashboard, Examination, Report
+│   │   ├── mobile/           # app điện thoại (Capacitor, Android / iOS)
 │   │   ├── components/       # BLEConnect, SensorChart, ResultDisplay, ...
 │   │   ├── hooks/useBLE.js   # Web Bluetooth logic
 │   │   └── services/         # apiService.js, bleServices.js
@@ -171,6 +173,30 @@ Smart Insole/
 
 ---
 
+## App điện thoại và nhóm gia đình
+
+Người nhà đo hộ và người thân ở xa có tài khoản, cùng một nhóm; người được đo chỉ là hồ sơ, không cần tài khoản.
+
+1. Mở app → nhập địa chỉ máy chủ → **Tạo tài khoản** (số điện thoại + mật khẩu)
+2. Người đầu tiên **Tạo nhóm mới**; vào mục **Nhóm** để lấy mã mời 6 số
+3. Người thân tạo tài khoản, nhập mã mời → thấy hồ sơ và lịch sử đo, sửa được thông tin và ghi chú
+4. Chủ nhóm đổi được mã mời, xoá thành viên, xoá hồ sơ
+
+Hồ sơ của nhóm không hiện trên web bác sĩ, và chỉ thành viên nhóm gọi API được. Hai điện thoại phải dùng
+chung một máy chủ: khác thành phố thì máy chủ phải đặt trên Internet, có HTTPS, và cần thêm đăng nhập cho web
+bác sĩ trước đó (các API phòng khám hiện chưa yêu cầu đăng nhập).
+
+Thử trên trình duyệt, không cần lót giày: http://localhost:5180/?mobile&mock
+
+Kiểm thử backend (không cần Docker):
+
+```bash
+python backend/tests/e2e_session.py   # phiên đo + mô hình
+python backend/tests/e2e_family.py    # tài khoản, nhóm, quyền truy cập
+```
+
+---
+
 ## Hardware — Sơ đồ chân ESP32C3
 
 | Cảm biến | Vị trí | Chân | ADC |
@@ -199,6 +225,9 @@ POST /api/v1/sessions                 # Bắt đầu phiên khám
 WS   /api/v1/ws/session/{id}         # Stream sensor data
 PATCH /api/v1/sessions/{id}/end      # Kết thúc phiên (idempotent; WS session_end cũng kết thúc)
 GET  /api/v1/sessions/{id}/diagnosis # Xem báo cáo
+POST /api/v1/auth/register | login   # Tài khoản app, trả token (Authorization: Bearer ...)
+POST /api/v1/families | families/join # Tạo nhóm / vào nhóm bằng mã mời
+GET  /api/v1/families/me/patients    # Hồ sơ của nhóm
 ```
 
 Xem đầy đủ tại: http://localhost:8100/docs

@@ -204,6 +204,8 @@ export class WalkSession {
 }
 
 function friendlyError(err) {
+  if (err?.status === 401) return 'Phiên đăng nhập đã hết hạn. Hãy về trang đầu để đăng nhập lại.'
+  if (typeof err?.detail === 'string' && err.status) return err.detail
   const m = err?.message ?? String(err)
   if (/Network|timeout|ECONN|Failed to fetch/i.test(m))
     return 'Không kết nối được máy chủ. Kiểm tra Wi-Fi và địa chỉ máy chủ trong Cài đặt.'

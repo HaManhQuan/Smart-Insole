@@ -1,33 +1,34 @@
 /**
- * profiles.js — Hồ sơ người đo lưu trên điện thoại (không cần đăng nhập).
- * Mỗi hồ sơ là 1 bệnh nhân trên backend; điện thoại chỉ nhớ danh sách id + thông tin hiển thị.
+ * profiles.js — Hồ sơ người được đo, lưu trên máy chủ theo nhóm gia đình.
+ * Bản app cũ lưu danh sách hồ sơ ngay trên điện thoại; loadOldProfiles / moveOldProfiles đưa
+ * các hồ sơ đó (kèm lịch sử đo) vào nhóm.
  */
 
 import { Preferences } from '@capacitor/preferences'
 import api from '../services/apiService'
 
-const KEY = 'profiles'
+const OLD_KEY = 'profiles'
+const LEFTOVER_KEY = 'profilesNotMoved'      // hồ sơ không có trên máy chủ hiện tại: giữ lại, không hỏi nữa
 
-export async function loadProfiles() {
-  const { value } = await Preferences.get({ key: KEY })
+export const loadProfiles = () => api.families.patients()
+
+/** Thêm mới, hoặc sửa nếu có id. */
+export const saveProfile = (id, data) =>
+  (id ? api.families.updatePatient(id, data) : api.families.createPatient(data))
+
+export async function loadOldProfiles() {
+  const { value } = await Preferences.get({ key: OLD_KEY })
   try { return value ? JSON.parse(value) : [] } catch { return [] }
 }
 
-async function saveProfiles(list) {
-  await Preferences.set({ key: KEY, value: JSON.stringify(list) })
-}
-
-/** Tạo bệnh nhân trên backend rồi lưu vào danh sách trên máy. */
-export async function addProfile({ full_name, birth_year, gender }) {
-  const p = await api.patients.create({ full_name, birth_year, gender })
-  const list = await loadProfiles()
-  const profile = { id: p.id, full_name: p.full_name, birth_year: p.birth_year, gender: p.gender }
-  await saveProfiles([...list, profile])
-  return profile
-}
-
-/** Chỉ xoá khỏi điện thoại; dữ liệu trên server giữ nguyên. */
-export async function removeProfile(id) {
-  const list = await loadProfiles()
-  await saveProfiles(list.filter((p) => p.id !== id))
+/** Trả { moved, missing }: số hồ sơ đã vào nhóm và số không tìm thấy trên máy chủ. */
+export async function moveOldProfiles() {
+  const old = await loadOldProfiles()
+  if (!old.length) return { moved: 0, missing: 0 }
+  const done = await api.families.attach(old.map(({ id, full_name, birth_year }) => ({ id, full_name, birth_year })))
+  const ids = new Set(done.map((p) => p.id))
+  const left = old.filter((p) => !ids.has(p.id))
+  if (left.length) await Preferences.set({ key: LEFTOVER_KEY, value: JSON.stringify(left) })
+  await Preferences.remove({ key: OLD_KEY })
+  return { moved: ids.size, missing: left.length }
 }

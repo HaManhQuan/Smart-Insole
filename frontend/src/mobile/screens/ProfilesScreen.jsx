@@ -3,12 +3,17 @@
  */
 import { Screen, BigButton, Message, C } from '../ui'
 
-export default function ProfilesScreen({ profiles, onPick, onAdd, onSettings }) {
+export default function ProfilesScreen({ profiles, familyName, oldCount, notice, onPick, onAdd, onMoveOld,
+  onFamily, onSettings }) {
   return (
     <Screen
       title="Ai sẽ đo hôm nay?"
-      footer={<BigButton kind="plain" onClick={onSettings}>⚙ Cài đặt</BigButton>}
+      footer={<>
+        <BigButton kind="secondary" onClick={onFamily}>Nhóm: {familyName}</BigButton>
+        <BigButton kind="plain" onClick={onSettings}>⚙ Cài đặt</BigButton>
+      </>}
     >
+      {notice && <Message color={C.text}>{notice}</Message>}
       {profiles.length === 0 && (
         <Message>Chưa có ai. Hãy thêm người cần đo.</Message>
       )}
@@ -24,6 +29,9 @@ export default function ProfilesScreen({ profiles, onPick, onAdd, onSettings }) 
         </button>
       ))}
       <BigButton kind="secondary" onClick={onAdd}>＋ Thêm người</BigButton>
+      {oldCount > 0 && (
+        <BigButton kind="secondary" onClick={onMoveOld}>Đưa {oldCount} hồ sơ cũ trên máy vào nhóm</BigButton>
+      )}
     </Screen>
   )
 }

@@ -11,7 +11,7 @@ const STEPS = [
   `Khi nghe “Bắt đầu đi bộ”, hãy đi thẳng như bình thường trong ${WALK_SEC} giây.`,
 ]
 
-export default function ReadyScreen({ profile, onBack, onStart, onHistory }) {
+export default function ReadyScreen({ profile, onBack, onStart, onHistory, onEdit }) {
   return (
     <Screen
       title={profile.full_name}
@@ -20,9 +20,11 @@ export default function ReadyScreen({ profile, onBack, onStart, onHistory }) {
         <>
           <BigButton onClick={onStart} style={{ minHeight: 88, fontSize: 30 }}>▶ Bắt đầu đo</BigButton>
           <BigButton kind="secondary" onClick={onHistory}>Xem các lần đo trước</BigButton>
+          <BigButton kind="plain" onClick={onEdit}>✎ Sửa hồ sơ, ghi chú</BigButton>
         </>
       }
     >
+      {profile.notes && <p style={{ fontSize: 22, margin: 0 }}><b>Ghi chú:</b> {profile.notes}</p>}
       <h2 style={{ fontSize: 26, margin: '8px 0 0' }}>Cách đo</h2>
       <ol style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 14 }}>
         {STEPS.map((t, i) => (

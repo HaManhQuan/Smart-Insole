@@ -2,7 +2,7 @@
  * Các lần đo trước của 1 người: ngày giờ + kết quả (màu + chữ).
  */
 import { useEffect, useState } from 'react'
-import { Screen, Message, C, labelOf } from '../ui'
+import { Screen, Message, C, errorText, labelOf } from '../ui'
 import api from '../../services/apiService'
 
 export default function HistoryScreen({ profile, onBack }) {
@@ -10,9 +10,9 @@ export default function HistoryScreen({ profile, onBack }) {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api.patients.sessions(profile.id, 30)
-      .then((list) => setItems((list.items ?? list).filter((s) => s.diagnosis)))
-      .catch((err) => setError(`Không tải được: ${err.message}`))
+    api.families.sessions(profile.id, 30)
+      .then((list) => setItems(list.filter((s) => s.diagnosis)))
+      .catch((err) => setError(errorText(err)))
   }, [profile.id])
 
   return (
